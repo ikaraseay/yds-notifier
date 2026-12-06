@@ -1,27 +1,19 @@
 name = "meonotifier-scheduler"
 main = "index.ts"
 compatibility_date = "2026-12-06"
-workers_dev = false
+
+# workers.dev 保留给 /health 与手动触发入口；正式地址可另绑自定义域名
+workers_dev = true
 preview_urls = false
 
 [observability]
 enabled = true
 
+# Cron 按 UTC 解释：研电赛北京时间 10:00 / 20:00，网站组每小时第 07/22/37/52 分
 [triggers]
 crons = ["0 2,12 * * *", "7,22,37,52 * * * *"]
 
-[[containers]]
-class_name = "NotifierJob"
-scheduling_policy = "durable_object"
-
-[containers.images.runner]
-dockerfile = "Dockerfile"
-build_context = ".."
-
-[[durable_objects.bindings]]
-name = "NOTIFIER_JOB"
-class_name = "NotifierJob"
-
-[exports.NotifierJob]
-type = "durable-object"
-storage = "sqlite"
+[vars]
+GITHUB_OWNER = "ikaraseay"
+GITHUB_REPO = "yds-notifier"
+GITHUB_REF = "main"

@@ -538,9 +538,17 @@ def main() -> int:
           str([s.get("max_pages") for s in src_cfg]))
     root = Path(__file__).resolve().parent.parent
     with (root / "scheduler/wrangler.toml").open("rb") as config:
-        crons = tomllib.load(config)["triggers"]["crons"]
+        scheduler_config = tomllib.load(config)
+        crons = scheduler_config["triggers"]["crons"]
     cron = "0 2,12 * * *"
     check("Cloudflare 保留研电赛和网站组的调度时刻", sorted(crons) == sorted([cron, "7,22,37,52 * * * *"]))
+    check("调度 Worker 不依赖付费版 Containers", "containers" not in scheduler_config)
+    scheduler_source = (root / "scheduler/index.ts").read_text(encoding="utf-8")
+    check("调度 Worker 通过 workflow_dispatch 派发", "actions/workflows/" in scheduler_source
+          and "/dispatches" in scheduler_source)
+    check("调度 Worker 为两个 Cron 各绑定一个工作流",
+          all(f'"{item}"' in scheduler_source for item in (cron, "7,22,37,52 * * * *"))
+          and "notify.yml" in scheduler_source and "groups.yml" in scheduler_source)
     for workflow, job, schedule in (
         ("notify.yml", "notify", cron), ("groups.yml", "monitor", "7,22,37,52 * * * *"),
     ):

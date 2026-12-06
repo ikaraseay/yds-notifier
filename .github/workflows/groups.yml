@@ -16,7 +16,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 12
     env:
-      GROUP_RUNNER_TOKEN: ${{ secrets.GROUP_RUNNER_TOKEN }}
+      GROUP_RUNNER_TOKEN: ${{ secrets.GROUP_RUNNER_TOKEN || secrets.SUBSCRIBE_API_TOKEN }}
       SUBSCRIBE_API_TOKEN: ${{ secrets.SUBSCRIBE_API_TOKEN }}
       CUSTOM_DOMAIN: ${{ secrets.CUSTOM_DOMAIN }}
       WORKERS_DEV_URL: ${{ secrets.WORKERS_DEV_URL }}

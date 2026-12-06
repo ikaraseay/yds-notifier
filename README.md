@@ -10,7 +10,7 @@
 [![运行状态][live-shield]][live-url]
 
 > 自动汇总中国研究生创新实践系列大赛的官方通知，按订阅偏好合并成一封邮件推送。
-> 订阅中心跑在 Cloudflare Workers。定时任务可迁移至 Cloudflare Cron Triggers 和 Python 容器，需要 Workers Paid。完成切换前由 GitHub Actions 继续调度。配置见 [Cloudflare 定时任务部署指南](docs/Cloudflare定时任务部署指南.md)。
+> 订阅中心跑在 Cloudflare Workers。定时任务默认由 GitHub Actions 调度；改用 Cloudflare Cron Triggers 计时后，到点自动派发 GitHub 工作流，免去 GitHub `schedule:` 的排队延迟（免费版即可，无需 Workers Paid）。配置见 [Cloudflare 定时任务部署指南](docs/Cloudflare定时任务部署指南.md)。
 
 **在线服务**：自定义域名（见 [部署指南](docs/Cloudflare自动部署指南.md)） · **仓库**：[ikaraseay/yds-notifier][repo-url]
 
@@ -76,7 +76,7 @@ Python 端与 Worker 端通过少量契约耦合，共享 `UNSUB_SECRET` 与 `SU
 | 层 | 技术 |
 |---|---|
 | 抓取与发信 | Python 3.11 · requests · BeautifulSoup 4 · PyYAML · python-dotenv · Resend |
-| 定时任务 | GitHub Actions，或切换至 Cloudflare Cron Triggers + Containers。研电赛北京时间 10:00 / 20:00，网站组每 15 分钟 |
+| 定时任务 | GitHub Actions（`schedule:` 或 Cloudflare Cron 派发的 `workflow_dispatch`）。研电赛北京时间 10:00 / 20:00，网站组每 15 分钟 |
 | 订阅中心 | Cloudflare Workers · TypeScript · esbuild · Wrangler |
 | 数据存储 | Cloudflare R2（Python 状态，默认）· Workers KV（账号 / 订阅 / 会话 / 归档）· Durable Objects（限流） |
 | AI | OpenAI 兼容接口（默认 DeepSeek），用于通知分析与赛事状态判定 |
@@ -94,7 +94,7 @@ flowchart LR
     S1["研创网<br/>大赛通知 / 新闻 / 文件 / 研电赛专区"]
     S2["研创网 · 19 个赛事专区"]
     S3["中国电子学会 · 通知公告"]
-    P["Python · GitHub Actions 或 Cloudflare Containers<br/>抓取 / 赛事状态判定 / 去重 / AI 分析 / 渲染<br/>每天 10:00 与 20:00"]
+    P["Python · GitHub Actions<br/>抓取 / 赛事状态判定 / 去重 / AI 分析 / 渲染<br/>每天 10:00 与 20:00<br/>由 Cloudflare Cron 到点派发"]
     R2[("Cloudflare R2<br/>seen / ai / pending / schedule / reminders / zones")]
     AI["OpenAI 兼容接口<br/>通知分析 + 赛事状态判定"]
     API["GET /api/list<br/>Bearer SUBSCRIBE_API_TOKEN"]
@@ -237,7 +237,7 @@ cd ..
 
 ### Server 酱推送
 
-在本地 `.env` 中设置 `SERVERCHAN_SENDKEY`，支持 Turbo 和 Server 酱³。生产环境把该值写入当前调度器的配置：GitHub Actions Secret 或 Cloudflare 调度 Worker 的 `RUNNER_ENV`。每轮把新通知、更新和日程提醒合成一条推送，包含标题与原文链接。推送失败会写入日志，邮件状态仍按邮件投递结果更新。
+在本地 `.env` 中设置 `SERVERCHAN_SENDKEY`，支持 Turbo 和 Server 酱³。生产环境把该值写入 GitHub Actions Secret。每轮把新通知、更新和日程提醒合成一条推送，包含标题与原文链接。推送失败会写入日志，邮件状态仍按邮件投递结果更新。
 
 发送一条测试消息：
 
@@ -319,7 +319,7 @@ GitHub 侧需要 `gh auth login --web --scopes "repo,workflow"`。
 | Cloudflare → Secrets | `UNSUB_SECRET` · `SUBSCRIBE_API_TOKEN` · `RESEND_API_KEY`，可选 `UNSUB_SECRET_PREVIOUS` · `RESEND_WEBHOOK_SECRET` |
 | Cloudflare → Variables | `CUSTOM_DOMAIN` 或 `WORKERS_DEV_URL` · `MAIL_FROM_ADDRESS` · `MAIL_TO`，以及显示名与限流参数 |
 | Cloudflare → Bindings | `SUBS`（KV） · `RATE`（Durable Object） |
-| Cloudflare → 调度 Worker | `RUNNER_ENV`、`CRON_ENABLED`，见 [定时任务配置](docs/Cloudflare定时任务部署指南.md) |
+| Cloudflare → 调度 Worker | `GITHUB_TOKEN`（对仓库有 Actions 写权限），见 [定时任务配置](docs/Cloudflare定时任务部署指南.md) |
 | GitHub → Actions Secrets | 定时与手动运行所需的密钥、域名、发信和 R2 配置 |
 | GitHub → Actions Variables | `NOTIFIER_SCHEDULER=cloudflare` 时跳过 GitHub 的定时运行。手动入口仍可用 |
 
@@ -352,7 +352,7 @@ bash scripts/ops.sh deploy
 
 默认使用 `.env` 已配置的 `D1_GROUPS_ID`，否则按名称查找 `meonotifier-groups`。如果已有数据库使用其他名称，可运行 `bash scripts/ops.sh groups-setup '已有数据库名'`，也可传入 UUID。使用 Workers Builds 自动部署时，将脚本输出的 `D1_GROUPS_ID` 和 `D1_GROUPS_NAME` 填入构建变量，后续构建会生成 `GROUPS` 绑定。
 
-生成独立的随机 `GROUP_RUNNER_TOKEN`，将同一个值写入站点 Worker 的运行时 Secret 和调度 Worker 的 `RUNNER_ENV`。要保留 GitHub 手动运行，可从根目录 `.env` 通过 `bash scripts/ops.sh secrets --only GROUP_RUNNER_TOKEN` 同步站点 Worker 和 GitHub。通知组邮件使用站点 Worker 的 Resend 配置。部署站点 Worker 后，在 `/admin/groups` 向已注册邮箱授予创建权限，通过 `/groups` 创建、试抓和订阅通知组。
+生成独立的随机 `GROUP_RUNNER_TOKEN`，将同一个值写入站点 Worker 的运行时 Secret 和 GitHub Actions Secret。可从根目录 `.env` 通过 `bash scripts/ops.sh secrets --only GROUP_RUNNER_TOKEN` 同步两端。通知组邮件使用站点 Worker 的 Resend 配置。部署站点 Worker 后，在 `/admin/groups` 向已注册邮箱授予创建权限，通过 `/groups` 创建、试抓和订阅通知组。
 
 网站组每 15 分钟调度一轮。首次抓取仅建立基线。公开组须完成所有来源的复检并由管理员审核。启用 AI 配置可生成逐网址提示词、筛选变更并为公开组提出 Skill 候选版本。未配置 AI 时，试抓使用通用提示词，检测到正文变更即通知。
 
@@ -363,7 +363,7 @@ git add . && git commit -m "init: 研电赛通知订阅器"
 git push origin main
 ```
 
-推送后，已连接仓库的 Workers Builds 会部署站点。要迁移定时任务，按 [定时任务部署指南](docs/Cloudflare定时任务部署指南.md) 配置和启用调度 Worker，然后在 Cloudflare 的 Past Events 和网站组设置页确认运行结果。
+推送后，已连接仓库的 Workers Builds 会部署站点。要把定时任务改由 Cloudflare 计时，按 [定时任务部署指南](docs/Cloudflare定时任务部署指南.md) 配置调度 Worker，然后在 Cloudflare 的 Logs 和 GitHub 运行记录里确认派发结果。
 首次运行建立去重基线并推送最近 8 条通知；之后每天 10:00 / 20:00 自动检查，无新公告时直接结束。
 
 <p align="right">(<a href="#readme-top">返回顶部</a>)</p>
@@ -372,8 +372,8 @@ git push origin main
 
 ## 配置说明
 
-Python 优先读取进程环境变量，其次读取本地 `.env`，最后使用内置默认值。生产任务从 GitHub Actions Secrets 或调度 Worker 的 `RUNNER_ENV` 注入环境变量。
-Git 会忽略 `.env`、`.env.cron` 和 `cloudflare/.dev.vars`。`skills/yds/config.yaml` 描述来源、去重和主题等业务规则。
+Python 优先读取进程环境变量，其次读取本地 `.env`，最后使用内置默认值。生产任务从 GitHub Actions Secrets 注入环境变量。
+Git 会忽略 `.env` 和 `cloudflare/.dev.vars`。`skills/yds/config.yaml` 描述来源、去重和主题等业务规则。
 
 | 派生项 | 规则 |
 |---|---|
@@ -455,20 +455,20 @@ Python 抓取任务默认走 DeepSeek 的 OpenAI 兼容接口，
 
 ### 状态后端
 
-Cloudflare 容器执行研电赛任务时需要已初始化的 **Cloudflare R2** 状态。GitHub 工作流和本地运行支持 R2，也支持使用本地 JSON。GitHub 工作流可将本地 JSON 回写仓库。
+研电赛任务需要已初始化的 **Cloudflare R2** 状态。GitHub 工作流和本地运行支持 R2，也支持使用本地 JSON。GitHub 工作流可将本地 JSON 回写仓库。
 对象布局为 `state/<文件名>.json.gz`，一个状态一个对象。
 
 | 变量 | 说明 |
 |---|---|
 | `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` | 账号 ID 及具备 R2 状态桶读写权限的账号令牌 |
 | `R2_BUCKET` / `R2_PREFIX` | 状态桶名与前缀，默认前缀为 `state` |
-| `STATE_BACKEND` | `auto`（凭据齐全时用 R2）、`r2`（部署容器时填写）、`local`（本地 JSON） |
+| `STATE_BACKEND` | `auto`（凭据齐全时用 R2）、`r2`（强制使用 R2）、`local`（本地 JSON） |
 
 上传前用远端 ETag 做一次条件读取，被别的运行改过时报冲突并保留对方版本；
-Cloudflare 调度由 Durable Object 避免重复触发和重叠运行。GitHub Actions 通过 `concurrency` 避免同一工作流并发。跨平台手动运行前请先暂停当前自动调度。
+GitHub Actions 通过 `concurrency` 避免同一工作流并发。跨平台手动运行前请先暂停当前自动调度。
 内容未变的文件不产生写操作。
 R2 读不到（网络 / 权限 / 桶名错）或状态对象全丢时直接中止，避免用陈旧基线重复发信。
-写回失败会落 `data/.state-push-failed`，对应的容器任务或 GitHub 工作流会报错。
+写回失败会落 `data/.state-push-failed`，GitHub 工作流会报错。
 日常通过 `bash scripts/ops.sh r2 <子命令>` 查看、比对与维护远端对象。
 
 ### 抓取标识与 robots 策略
@@ -495,7 +495,7 @@ R2 读不到（网络 / 权限 / 桶名错）或状态对象全丢时直接中�
 
 ```
 yds-notifier/
-├── scheduler/                   # Cloudflare Cron Worker、Python 容器镜像与入口
+├── scheduler/                   # Cloudflare Cron 调度 Worker（到点派发 GitHub 工作流）
 ├── backend/                     # Python 定时任务与命令入口
 │   ├── yds/                     # 研电赛编排、来源、赛程、分析、摘要和归档同步
 │   ├── groups/                  # 自定义网址探测、变更分析和 Skill 评估

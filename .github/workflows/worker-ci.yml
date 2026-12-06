@@ -6,11 +6,13 @@ on:
   push:
     paths:
       - "cloudflare/**"
+      - "scheduler/**"
       - "skills/**"
       - ".github/workflows/worker-ci.yml"
   pull_request:
     paths:
       - "cloudflare/**"
+      - "scheduler/**"
       - "skills/**"
   workflow_dispatch:
     inputs:
@@ -52,6 +54,9 @@ jobs:
       - name: 构建 dist/index.js
         working-directory: cloudflare
         run: npm run build
+
+      - name: 调度 Worker 干跑
+        run: npx -y wrangler@4.171.0 deploy --config scheduler/wrangler.toml --dry-run --outdir /tmp/scheduler-dry
 
       - name: 兜底部署（仅手动勾选时）
         if: github.event_name == 'workflow_dispatch' && inputs.deploy
