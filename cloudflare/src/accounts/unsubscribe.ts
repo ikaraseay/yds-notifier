@@ -145,6 +145,13 @@ export async function handleUnsubscribe(req: Request, url: URL, env: Env): Promi
   }
 
   const existed = await removeSub(env.SUBS, email);
+  if (env.GROUPS) {
+    const db = env.GROUPS;
+    await db.batch([
+      db.prepare("DELETE FROM group_subscriptions WHERE email=?").bind(email),
+      db.prepare("DELETE FROM group_deliveries WHERE email=? AND sent IS NULL").bind(email),
+    ]);
+  }
   // 退订只停收信，账号仍在：user: 记录保留，重新进控制台即可恢复订阅
   if (existed) {
     await env.SUBS.put("meta:count", String(Math.max(0, (await getCount(env)) - 1)));

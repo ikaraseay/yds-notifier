@@ -10,7 +10,7 @@
  * 读取侧再清洗一次，避免 KV 被直接写入时把脏数据带进对外页面。
  */
 
-import { getUser, type Prefs } from '../accounts/auth';
+import { getUser, type Prefs, type User } from '../accounts/auth';
 import { getConfig, type Env } from '../platform/env';
 import { scheduleEntries } from './schedule';
 import {
@@ -338,31 +338,32 @@ export const CAL_TTL_DAYS = 3650;
  * **不再提供公共日历**：没有签名 / 签名不对 / token 过期一律拒绝，
  * 由调用方返回 401。这样每个人看到的都只是自己勾选的赛事与角色，
  * 也避免公开日历被爬虫或陌生人当免费数据源。
- *
- * 返回 `prefs: null` 表示「签名有效但 KV 里查不到该用户」（如已注销）：
- * 此时按不过滤处理，让链接到期的老用户至少不会看到空白日历。
  */
 interface CalendarIdentity {
   email: string;
-  prefs: Prefs | null;
+  prefs: Prefs;
 }
 
 async function calendarIdentity(env: Env, url: URL): Promise<CalendarIdentity | null> {
   const email = (url.searchParams.get('email') || '').trim().toLowerCase();
   const token = (url.searchParams.get('token') || '').trim();
-  if (!email || !token) return null;
-  if (!(await verifyEmailToken(env, email, token, 'cal', CAL_TTL_DAYS))) return null;
-  // 日历每 15 分钟轮询一次，偏好却很少改：60 秒边缘缓存足够，能挡住重试与多设备并发
-  const user = await getUser(env.SUBS, email, { cacheTtl: 60 });
-  return { email, prefs: user?.prefs ?? null };
+  if (!email || !/^\d{1,13}\.[0-9a-f]{32}$/.test(token)) return null;
+  const user = await getUser(env.SUBS, email);
+  if (!user || user.status === 'pending') return null;
+  if (await verifyEmailToken(env, email, token, `cal:${user.createdAt}`, CAL_TTL_DAYS)) {
+    return { email, prefs: user.prefs };
+  }
+  const issuedAt = (Number(token.split('.')[0]) - CAL_TTL_DAYS * 86400) * 1000;
+  if (!(issuedAt > Date.parse(user.createdAt))) return null;
+  return await verifyEmailToken(env, email, token, 'cal', CAL_TTL_DAYS)
+    ? { email, prefs: user.prefs } : null;
 }
 
 /** 按订阅者偏好过滤事件：赛事取交集，角色取并集；全站级通知不受赛事筛选影响。 */
 function applyPrefs<T extends { contest?: string; audiences?: string[] }>(
   items: T[],
-  prefs: Prefs | null,
+  prefs: Prefs,
 ): T[] {
-  if (!prefs) return items;
   const contests = (prefs.contests || []).filter(Boolean);
   const roles = AUDIENCES.filter((a) => prefs.audiences?.[a as keyof typeof prefs.audiences]);
   return items.filter((n) => {
@@ -377,10 +378,10 @@ function applyPrefs<T extends { contest?: string; audiences?: string[] }>(
 
 
 /** 控制台展示的个人日历地址（签名绑定邮箱，只读）。 */
-export async function personalCalendarUrl(env: Env, email: string): Promise<string> {
+export async function personalCalendarUrl(env: Env, { email, createdAt }: User): Promise<string> {
   const base = getConfig(env).baseUrl;
   if (!base || !email) return "";
-  const token = await signEmailToken(env.UNSUB_SECRET, email, "cal", CAL_TTL_DAYS);
+  const token = await signEmailToken(env.UNSUB_SECRET, email, `cal:${createdAt}`, CAL_TTL_DAYS);
   // 没有签名密钥就不生成链接：宁可让用户看不到入口，也不发一个无效地址
   if (!token) return "";
   return `${base}/calendar.ics?email=${encodeURIComponent(email.toLowerCase())}&token=${token}`;
@@ -518,20 +519,19 @@ export async function handleCalendar(req: Request, env: Env): Promise<Response> 
   }
   const headers = cacheableHeaders('text/calendar;charset=utf-8', {
     'Content-Disposition': 'inline; filename="yds-notices.ics"',
-    // 个人日历只允许浏览器 / 客户端私有缓存，避免中间代理串号
-    'Cache-Control': 'private, max-age=300',
+    'Cache-Control': 'no-store, no-transform',
     'X-Robots-Tag': 'noindex, nofollow',
   });
   try {
     const cfg = getConfig(env);
     const prefs = ident.prefs;
-    const preference = prefs && ydsPreference(prefs);
+    const preference = ydsPreference(prefs);
     const notices = applyPrefs(filterByUrl(await loadNotices(env), url), prefs)
-      .filter(notice => !preference || matches({ url: notice.url, summary: notice.summary, roles: notice.audiences?.length ? notice.audiences : AUDIENCES,
+      .filter(notice => matches({ url: notice.url, summary: notice.summary, roles: notice.audiences?.length ? notice.audiences : AUDIENCES,
         types: [notice.category] }, preference));
     const scopedContest = (url.searchParams.get('contest') || '').trim();
     const scopedAudience = (url.searchParams.get('audience') || '').trim();
-    if (ident.prefs && env.GROUPS && !scopedContest && !scopedAudience) {
+    if (env.GROUPS && !scopedContest && !scopedAudience) {
       for (const record of await personalHistory(env.GROUPS, ident.email)) {
         if (!record.eventDate) continue;
         notices.push({ uid: `skill-${record.id}`, title: record.summary, url: record.url, summary: record.summary,
@@ -544,14 +544,11 @@ export async function handleCalendar(req: Request, env: Env): Promise<Response> 
     // 赛程是赛事级数据，没有角色属性：只按赛事过滤，避免角色链接把赛程全丢掉
     const schedule = (await loadSchedule(env)).filter((s) => {
       if (scopedContest) return s.contest === scopedContest;
-      if (!prefs) return true;
       return !myContests.length || myContests.includes(s.contest);
     });
-    const roleTag = prefs
-      ? AUDIENCES.filter((a) => prefs.audiences?.[a as keyof typeof prefs.audiences])
-          .map((a) => AUDIENCE_LABELS[a] || a)
-          .join('/')
-      : '';
+    const roleTag = AUDIENCES.filter((a) => prefs.audiences?.[a as keyof typeof prefs.audiences])
+      .map((a) => AUDIENCE_LABELS[a] || a)
+      .join('/');
     const calName = `${cfg.siteName}日历${scopedContest ? ` · ${scopedContest}` : ''}${
       scopedAudience ? ` · ${AUDIENCE_LABELS[scopedAudience] || scopedAudience}` : ''
     }${roleTag ? ` · ${roleTag}` : ''}`;

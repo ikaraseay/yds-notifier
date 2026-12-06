@@ -47,7 +47,10 @@ export async function skillApi(req: Request, env: Env, id = "", section = ""): P
     if (id === "yds") return jsonResp({message:"内置分类由赛事解析器维护。"},409);
     if (form.get("revision") !== String(row.revision)) return jsonResp({message:"配置版本已更新。"},409);
     if (!form.has("roles") || !form.has("types")) return jsonResp({message:"需要提供两个分类维度。"},400);
-    try { config.taxonomy = {roles:parseLabels(form.get("roles")!),types:parseLabels(form.get("types")!)}; }
+    try {
+      config.taxonomy = {roles:parseLabels(form.get("roles")!),types:parseLabels(form.get("types")!)};
+      config.taxonomyPending = false;
+    }
     catch { return jsonResp({message:"分类数量或名称长度超限。"},400); }
     const result = await db.prepare(`UPDATE notification_groups SET draft=?,revision=revision+1,
       visibility=CASE WHEN visibility='pending' THEN CASE WHEN published IS NULL THEN 'private' ELSE 'public' END ELSE visibility END
@@ -58,9 +61,11 @@ export async function skillApi(req: Request, env: Env, id = "", section = ""): P
     if (!user) return jsonResp({message:"请先登录个人账号。"},401);
     const preference = readPreference(form,config.taxonomy);
     if (!preference) return jsonResp({message:"请选择有效的人员和通知类型。"},400);
+    if (preference.mode === "paused") {
+      return jsonResp({message:"请在研电赛设置页用“暂停至”控制收信暂停。",settings:"/skills/yds"},409);
+    }
     const enabled = preference.mode === "all";
-    const settings = preference.mode === "paused" ? {pausedUntil:"9999-12-31"} : {
-      pausedUntil:"",
+    const settings = {
       audiences:Object.fromEntries(AUDIENCES.map(role => [role.key,enabled || preference.roles.includes(role.key)])),
       ...Object.fromEntries(CATEGORIES.map(category => [category.key,enabled || preference.types.some(label => CATEGORY_LABEL_TO_KEY[label] === category.key)])),
     };
@@ -70,5 +75,6 @@ export async function skillApi(req: Request, env: Env, id = "", section = ""): P
   }
   form.set("id",id);
   form.set("action",row.owner === email ? "preferences" : "subscribe");
+  if (!form.has("revision")) form.set("revision",String(row.revision));
   return handleGroups(new Request(req.url,{method:"POST",headers:req.headers,body:form}),env);
 }

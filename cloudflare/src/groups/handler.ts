@@ -62,7 +62,7 @@ export async function handleGroups(req: Request, env: Env): Promise<Response> {
     const template = findSkill(form.get("template") || "web-monitor");
     if (!template || template.kind !== "template") return groupErrorPage("未知通知 Skill 模板。");
     const config = {
-      name, templateId: template.id, enabled: false, frequency: "instant", guidance: template.summaryGuidance, taxonomy: template.taxonomy,
+      name, templateId: template.id, enabled: false, frequency: "instant", guidance: template.summaryGuidance, taxonomy: template.taxonomy, taxonomyPending: true,
       sources: template.sources.map(url => ({ url: inputUrl(url), prompt: template.monitorPrompt })),
     };
     const groupId = crypto.randomUUID();
@@ -107,6 +107,7 @@ export async function handleGroups(req: Request, env: Env): Promise<Response> {
     case "taxonomy":
       try {
         draft.taxonomy = { roles: parseLabels(form.get("roles") || ""), types: parseLabels(form.get("types") || "") };
+        draft.taxonomyPending = false;
       } catch {
         return fail("每类最多 20 项，每项最多 40 字。");
       }
@@ -121,6 +122,7 @@ export async function handleGroups(req: Request, env: Env): Promise<Response> {
         source.checked = undefined;
         source.detail = "已排队，等待下一轮试抓。";
       }
+      draft.taxonomyPending = true;
       break;
     }
     case "settings": {
@@ -143,6 +145,7 @@ export async function handleGroups(req: Request, env: Env): Promise<Response> {
           if (urls.includes(source.url) && source.status !== "ready") {
             source.status = undefined;
             source.detail = undefined;
+            draft.taxonomyPending = true;
           }
         }
       } catch {

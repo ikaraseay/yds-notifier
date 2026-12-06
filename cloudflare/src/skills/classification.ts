@@ -1,4 +1,4 @@
-import type { Change, Preference, Taxonomy } from "../groups/types";
+import type { Change, GroupConfig, Preference, Taxonomy } from "../groups/types";
 import { AUDIENCES, CATEGORIES, type Prefs } from "../accounts/auth";
 
 export const allNotices: Preference = { mode: "all", roles: [], types: [] };
@@ -18,6 +18,25 @@ export function parseLabels(value: string): string[] {
     throw new Error("每类最多 20 项，每项最多 40 字。");
   }
   return labels;
+}
+
+export function taxonomyPending(config: GroupConfig): boolean {
+  return config.taxonomyPending ?? true;
+}
+
+export function mergeInferredTaxonomy(value: unknown, existing?: Taxonomy): Taxonomy | null {
+  if (!value || typeof value !== "object") return null;
+  const candidate = value as Record<string, unknown>;
+  const merged: Taxonomy = { roles: [], types: [] };
+  for (const key of ["roles", "types"] as const) {
+    const labels = candidate[key];
+    if (!Array.isArray(labels) || labels.length > 5 ||
+      labels.some(label => typeof label !== "string" || !label.trim() || label.trim().length > 40 || /[,\n，\u0000-\u001f]/.test(label.trim()))) {
+      return null;
+    }
+    merged[key] = [...new Set([...(existing?.[key] ?? []), ...labels.map(label => label.trim())])].slice(0, 20);
+  }
+  return merged;
 }
 
 export function labelsIn(value: unknown, allowed: string[]): string[] {

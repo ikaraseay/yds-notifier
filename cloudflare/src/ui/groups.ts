@@ -1,6 +1,6 @@
 import YDS_SKILL from "../../../skills/yds/skill.json";
 import type { Preference, Taxonomy } from "../groups/types";
-import { allNotices } from "../skills/classification";
+import { allNotices, taxonomyPending } from "../skills/classification";
 import { parseConfig } from "../groups/repository";
 import type { GroupRow, Skill, Source } from "../groups/types";
 import { esc } from "../platform/security";
@@ -86,8 +86,7 @@ function editGroup(email: string, row: GroupRow, runnerReady: boolean, runnerLas
   const canReview = state.ready > 0 && state.ready === draft.sources.length && draft.sources.every(source => source.prompt);
   const failedReview = row.visibility === "pending" && state.failed > 0;
   const nextAction = !draft.sources.length ? "添加要监控的网址" : state.failed ? "检查失败原因，修正网址或重新试抓" : state.waiting ? "等待后台试抓，稍后刷新查看结果" : !draft.enabled ? "试抓已通过，可以启用监控" : "监控已开启，有相关更新时会按设定频率通知你";
-  return `${skillSettingsHeader(draft.name, "集中管理这组网站的来源、监控规则和通知。", groupStatus(row))}
-    <a href="/api/skills/${encodeURIComponent(row.id)}/notices">查看通知记录</a>
+  return `${skillSettingsHeader(draft.name, "集中管理这组网站的来源、监控规则和通知。", groupStatus(row), row.id)}
     <section class="group-summary"><div><span class="work-status work-status--${state.tone}">${state.label}</span><p>${nextAction}。</p><small>${state.ready} / ${draft.sources.length} 个网址已通过 · ${draft.enabled ? "监控已启用" : "监控已暂停"}${state.ready > 0 && state.ready < draft.sources.length ? " · 仅监控试抓通过的网址" : ""}</small></div><div class="work-actions">${draft.enabled || state.ready ? form(draft.enabled ? "pause" : "enable", draft.enabled ? "暂停监控" : "启用监控") : ""}<a class="button" href="${esc(viewUrl("mine", row.id))}">刷新状态</a></div></section>
     ${row.review_note ? `<p class="admin-feedback" role="status">${esc(row.review_note)}</p>` : ""}
     ${failedReview ? '<p class="admin-feedback" role="status">网址复检未通过。请查看失败的网址，修正或重试后重新提交审核。</p>' : ""}
@@ -109,7 +108,7 @@ function editGroup(email: string, row: GroupRow, runnerReady: boolean, runnerLas
         }).join("") || '<div class="empty-state"><h3>还没有监控来源</h3><p>在下方粘贴网址，可一次添加多个。</p></div>'}</div>
         ${draft.sources.length < 10 ? `<details class="source-add"${draft.sources.length ? "" : " open"}><summary>添加网址</summary>${form("add", runnerReady ? "添加并试抓" : "保存网址", `<label for="source-urls">网址（必填，每行一个）</label><textarea id="source-urls" class="field" inputmode="url" autocorrect="off" autocapitalize="none" spellcheck="false" name="urls" rows="3" maxlength="10000" placeholder="https://example.org/notices" required></textarea><span class="form-state" data-form-state role="status"></span>`)}</details>` : '<p class="sub">已添加 10 个网址。移除一个网址后可继续添加。</p>'}
       </section>
-      <section class="settings-panel" id="skill-rules"><h2>人员与通知类型</h2><p>每行填写一个分类。公开版本通过审核后，订阅者可以按这些分类接收通知。</p>${form("taxonomy", "保存分类", `<label>适用人员<textarea name="roles" class="field" placeholder="学生&#10;指导教师">${esc((draft.taxonomy?.roles || []).join("\n"))}</textarea></label><label>通知类型<textarea name="types" class="field" placeholder="报名&#10;结果公示">${esc((draft.taxonomy?.types || []).join("\n"))}</textarea></label>`)}</section>
+      <section class="settings-panel" id="skill-rules"><h2>人员与通知类型</h2><p>系统会根据网站试抓到的公告正文自动生成分类。你也可以手动调整，每行一项。</p>${taxonomyPending(draft) && draft.sources.length ? '<p class="sub">等待从网站样本生成分类。</p>' : ""}${form("taxonomy", "保存分类", `<label>适用人员<textarea name="roles" class="field" placeholder="学生&#10;指导教师">${esc((draft.taxonomy?.roles || []).join("\n"))}</textarea></label><label>通知类型<textarea name="types" class="field" placeholder="报名&#10;结果公示">${esc((draft.taxonomy?.types || []).join("\n"))}</textarea></label>`)}</section>
       <details class="settings-panel" id="skill-history"><summary>最近检查记录</summary><ul class="work-review-sources">${draft.sources.map(source => `<li><span class="source-url">${esc(source.url)}</span><p>${sourceStatus(source)} ${esc(source.detail || "等待后台试抓。")}</p></li>`).join("") || "<li>添加网址后显示最近一次运行结果。</li>"}</ul></details>
     </div><aside class="settings-secondary" aria-label="此网站组的通知设置">
       <section class="settings-panel" id="skill-delivery"><h2>通知设置</h2><p>接收邮箱</p><p class="delivery-email">${esc(email)}</p>

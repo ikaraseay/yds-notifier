@@ -186,7 +186,7 @@ export default {
         if (!email) return redirect("/");
         const user = await getUser(env.SUBS, email);
         if (!user) return redirect("/", clearSessionCookie());
-        return dashboardPage(user, await personalCalendarUrl(env, user.email), wechat);
+        return dashboardPage(user, user.status === "pending" ? "" : await personalCalendarUrl(env, user), wechat);
       }
 
       if (p === "/api/prefs") {

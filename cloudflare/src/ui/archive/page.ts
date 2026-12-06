@@ -8,9 +8,9 @@
 import type { ContestSchedule, Notice } from '../../notices/types';
 import { ISSUES_URL } from '../../platform/static';
 import { buildCalendarEvents, renderCalendar } from './calendar';
-import { archiveHref, archiveLink, chip, toggle } from './common';
+import { archiveHref, archiveLink, filterLinks, toggle } from './common';
 import { archivePage } from './layout';
-import { renderList, sortByDateDesc } from './list';
+import { contestCard, renderList, sortByDateDesc } from './list';
 
 export interface ArchiveData {
   notices: Notice[];
@@ -72,16 +72,6 @@ function renderHeader(hasFilter: boolean): string {
 
 /** 筛选区：赛事 chip（可滚动）+ 分类 chip + 两个开关。 */
 function renderFilters(url: URL, f: FilterState, contests: string[], categories: string[]): string {
-  const contestChips = [
-    chip('全部赛事', archiveHref(url, { contest: '' }), !f.contest),
-    ...contests.map((c) => chip(c, archiveHref(url, { contest: c }), c === f.contest)),
-  ].join('');
-
-  const catChips = [
-    chip('全部分类', archiveHref(url, { category: '' }), !f.category),
-    ...categories.map((c) => chip(c, archiveHref(url, { category: c }), c === f.category)),
-  ].join('');
-
   const toggles = [
     toggle('只看重要', archiveHref(url, { important: f.important ? '' : '1' }), f.important),
     toggle('参赛者视角', archiveHref(url, { audience: f.audience === 'student' ? '' : 'student' }),
@@ -89,10 +79,8 @@ function renderFilters(url: URL, f: FilterState, contests: string[], categories:
   ].join('');
 
   return `<div class="fsec">
-    <div class="fl">赛事筛选</div>
-    <div class="cscr"><div class="fr">${contestChips}</div></div>
-    <div class="fl fgap">通知分类</div>
-    <div class="fr">${catChips}</div>
+    ${filterLinks(url, 'contest', '赛事筛选', '全部赛事', f.contest, new Map(contests.map(value => [value, value])), true)}
+    <div class="fgap">${filterLinks(url, 'category', '通知分类', '全部分类', f.category, new Map(categories.map(value => [value, value])))}</div>
     <div class="fr fgap">${toggles}</div>
   </div>`;
 }
@@ -120,7 +108,7 @@ export function renderArchive({ notices, schedule, generatedAt, url }: ArchiveDa
 
   const main = f.view === 'cal'
     ? renderCalendar(buildCalendarEvents(filtered, schedule), url.searchParams.get('m') || '', url)
-    : renderList(filtered, hasFilter);
+    : renderList(filtered.map(contestCard), hasFilter);
 
   const body = `<div class="container">
   ${renderHeader(hasFilter)}

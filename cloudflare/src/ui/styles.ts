@@ -3,7 +3,7 @@ export const CSS = `
 :root{color-scheme:light;--memphis-background:#FFF4E4;--memphis-coral:#FF6B6B;--memphis-yellow:#FFD93D;--memphis-blue:#4D96FF;--memphis-ink:#2E2A33;--ink:var(--memphis-ink);--muted:#6b6572;--line:#d8cfc0;--surface:#fff;--canvas:var(--memphis-background);--blue:var(--memphis-blue);--blue-soft:#eef5ff;--yellow:var(--memphis-yellow);--coral:var(--memphis-coral);--link:#285887;--focus:#235dcc;--danger:#a52c3c;--hard-shadow:4px 4px 0 var(--ink)}
 *{box-sizing:border-box}
 html{scroll-padding-top:24px}
-body{margin:0;min-height:100vh;padding:48px 20px;background-color:var(--canvas);background-image:radial-gradient(var(--ink) 1.5px,transparent 1.5px);background-size:22px 22px;color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.6}
+body{margin:0;min-height:100vh;padding:48px 20px;background-color:var(--canvas);color:var(--ink);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.6}
 h1,h2,h3,p{overflow-wrap:anywhere}
 h1{font-size:28px;line-height:1.3;font-weight:800;margin:0 0 12px;letter-spacing:-.4px}
 h1 em{font-style:normal;background:var(--coral);color:var(--ink);padding:0 6px;border-radius:4px}

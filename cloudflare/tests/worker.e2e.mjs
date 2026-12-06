@@ -125,7 +125,12 @@ const env = {
   RATE: new MockDO(),
 };
 
-/** 公共日历已下线：测试统一用签名个人日历地址（不要求该邮箱真实存在）。 */
+await env.SUBS.put("user:reader@example.com", JSON.stringify({
+  email: "reader@example.com", createdAt: new Date(Date.now() - 60000).toISOString(),
+  status: "confirmed", prefs: { contests: [], updates: true },
+}));
+
+/** 公告与赛程测试使用已确认账号的日历。 */
 function signedCal(email = "reader@example.com", purpose = "cal", ttlDays = 3650) {
   const exp = Math.floor(Date.now() / 1000) + ttlDays * 86400;
   const sig = crypto
@@ -350,7 +355,7 @@ const check = (name, cond, extra = "") => {
   check("前 10 次放行", results.slice(0, 10).every((s) => s === 200), results.join(","));
   check("第 11 次 429", results[10] === 429, results[10]);
 
-  console.log("\n[13] 全局每日熔断");
+  console.log("\n[13] 每个来源独立使用登录邮件日配额");
   const fresh = { ...env, RATE: new MockDO(), SUBS: new MockKV(), MAX_CONFIRM_PER_DAY: "1" };
   let resp = await worker.fetch(
     new Request("https://x/api/login", {
@@ -364,13 +369,31 @@ const check = (name, cond, extra = "") => {
   resp = await worker.fetch(
     new Request("https://x/api/login", {
       method: "POST",
-      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "6.6.6.2" },
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "6.6.6.1" },
       body: JSON.stringify({ email: "g2@qq.com" }),
     }),
     fresh,
   );
   const j = await resp.json();
-  check("超出当日上限被拒", resp.status === 429 && j.message.includes("上限"), JSON.stringify(j));
+  check("同一来源超出当日上限被拒", resp.status === 429 && j.message.includes("上限"), JSON.stringify(j));
+  resp = await worker.fetch(
+    new Request("https://x/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": "6.6.6.2" },
+      body: JSON.stringify({ email: "daily-other@domain.net" }),
+    }),
+    fresh,
+  );
+  check("另一来源仍可请求登录邮件", resp.status === 200, resp.status);
+  const limitedMailbox = "mailbox-limit@domain.net";
+  const day = new Date().toISOString().slice(0, 10);
+  fresh.RATE.buckets.set(`login:day:mail:${day}:${limitedMailbox}`, { count: 3, resetAt: Date.now() + 60000 });
+  resp = await worker.fetch(new Request("https://x/api/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "CF-Connecting-IP": "6.6.6.3" },
+    body: JSON.stringify({ email: limitedMailbox }),
+  }), fresh);
+  check("同一邮箱的日配额跨来源生效", resp.status === 429 && (await resp.json()).message.includes("该邮箱"));
 
   console.log("\n[14] 退出登录");
   r = await call("/api/logout", { method: "POST", headers: { Cookie: `yds_sid=${sid}` } });
@@ -784,7 +807,7 @@ const check = (name, cond, extra = "") => {
       {
         uid: "ai3", title: "无 AI 结果的历史通知",
         url: "https://cpipc.acge.org.cn/x/3", date: "2026-07-01",
-        deadline: "2026-07-20",
+        category: "其他通知", deadline: "2026-07-20",
       },
     ],
   };
@@ -917,7 +940,7 @@ const check = (name, cond, extra = "") => {
   const nowIso = new Date().toISOString();
   await env.SUBS.put(
     `user:${pEmail}`,
-    JSON.stringify({ email: pEmail, createdAt: nowIso, lastLogin: nowIso, status: "confirmed" }),
+    JSON.stringify({ email: pEmail, createdAt: new Date(Date.now() - 60000).toISOString(), lastLogin: nowIso, status: "confirmed" }),
   );
   await env.SUBS.put(
     `sub:${pEmail}`,
@@ -1117,6 +1140,17 @@ const check = (name, cond, extra = "") => {
   r = await call("/dashboard", { headers: { Cookie: `yds_sid=${freshSid}` } });
   check("控制台含「我的日历」", r.text.includes("我的日历"));
   check("控制台日历地址带签名", r.text.includes("calendar.ics?email=") && r.text.includes("token="));
+  const dashboardCal = new URL(r.text.match(/id="calUrl"[^>]*value="([^"]+)"/)[1].replaceAll("&amp;", "&"));
+  const dashboardCalPath = dashboardCal.pathname + dashboardCal.search;
+  r = await call(dashboardCalPath);
+  check("控制台日历可打开且禁止缓存", r.status === 200 && r.headers.get("Cache-Control").includes("no-store"));
+  const legacyCal = calUrl(pEmail);
+  const savedUser = await env.SUBS.get(`user:${pEmail}`);
+  await env.SUBS.delete(`user:${pEmail}`);
+  check("注销后旧版和新版日历均失效", (await call(legacyCal)).status === 401 && (await call(dashboardCalPath)).status === 401);
+  await env.SUBS.put(`user:${pEmail}`, JSON.stringify({ ...JSON.parse(savedUser), createdAt: new Date().toISOString() }));
+  check("同邮箱重新注册后旧版和新版日历仍失效", (await call(legacyCal)).status === 401 && (await call(dashboardCalPath)).status === 401);
+  await env.SUBS.put(`user:${pEmail}`, savedUser);
 
   console.log("\n[35] KV 读取次数：同一份数据只读一次");
 
@@ -1164,7 +1198,7 @@ const check = (name, cond, extra = "") => {
   check("归档有分类筛选", r.text.includes("通知分类"));
   check("归档有视图切换", r.text.includes("通知列表") && r.text.includes("日历视图"));
   check("归档有导出栏", r.text.includes('class="ebar"') && r.text.includes("订阅 RSS"));
-  check("归档保留孟菲斯点阵背景", r.text.includes("--bg: #FFF4E4") && r.text.includes("radial-gradient"));
+  check("归档使用纯色背景", r.text.includes("--bg: #FFF4E4") && !r.text.includes("radial-gradient"));
   check("归档不引入公开日历链接", !r.text.includes('href="/calendar.ics"'));
 
   r = await call("/archive?category=" + encodeURIComponent("报名参赛"));

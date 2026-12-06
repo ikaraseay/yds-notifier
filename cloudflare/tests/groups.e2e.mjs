@@ -38,6 +38,7 @@ const db = {
 const hash = (value) => createHash("sha256").update(value).digest("hex");
 const users = ["owner@domain.net", "reader@domain.net"];
 const kv = new Map();
+const limits = new Map();
 const expires = Math.floor(Date.now() / 1000) + 3600;
 const env = {
   GROUPS: db,
@@ -47,7 +48,16 @@ const env = {
   PUBLIC_BASE_URL: "https://notify.example.org",
   MAIL_FROM_ADDRESS: "notices@domain.net",
   RESEND_API_KEY: "test",
-  SUBS: { get: async key => kv.get(key) ?? null, put: async (key, value) => { kv.set(key, value); } },
+  UNSUB_SECRET: "test-unsubscribe-signing-key",
+  SUBS: { get: async key => kv.get(key) ?? null, put: async (key, value) => { kv.set(key, value); }, delete: async key => { kv.delete(key); } },
+  RATE: {
+    idFromName: name => name,
+    get: key => ({ async fetch(url) {
+      const count = (limits.get(key) || 0) + 1;
+      limits.set(key, count);
+      return Response.json({ allowed: count <= Number(new URL(url).searchParams.get("limit")) });
+    } }),
+  },
 };
 const signature = createHmac("sha256", env.ADMIN_SESSION_SECRET)
   .update(`admin:${env.ADMIN_PASSWORD_HASH}:${expires}`).digest("hex");
@@ -55,6 +65,7 @@ const admin = `__Host-yds_admin=${expires}.${signature}`;
 for (const email of users) {
   kv.set(`session:${hash(email)}`, JSON.stringify({ email, exp: expires * 1000 }));
   kv.set(`user:${email}`, JSON.stringify({ email, status: "confirmed" }));
+  kv.set(`sub:${email}`, JSON.stringify({ email, status: "confirmed" }));
 }
 const mail = [];
 globalThis.fetch = async (url, init) => {
@@ -104,6 +115,7 @@ assert.equal(created.status, 303);
 const editor = created.headers.get("Location");
 assert.match(editor, /view=mine&done=create&id=/);
 assert.match(await (await call(editor, { actor: owner })).text(), /添加并试抓/);
+assert.match(await (await call(editor, { actor: owner })).text(), /自动生成分类/);
 assert.doesNotMatch(await (await call(editor, { actor: reader })).text(), /校园公告/);
 const invalidUrl = await ownerAction("add", { urls: "https://site.net/news\n没有协议的网址" });
 assert.equal(invalidUrl.status, 400);
@@ -120,9 +132,17 @@ assert.ok(!Object.hasOwn(tasks[0], "owner"));
 const scanned = JSON.parse(stored().draft).sources.map((source, index) => ({
   ...source, status: "ready", detail: "通过", sample: "样本", prompt: `提示词 ${index}`, baseline: hash(String(index)), checked: true,
 }));
-assert.equal((await save({ draft: scanned })).status, 200);
+assert.equal((await save({ draft: scanned, taxonomy: { roles: ["学生"], types: [""] } })).status, 200);
+assert.equal(JSON.parse(stored().draft).taxonomyPending, true);
+assert.match(await (await call(editor, { actor: owner })).text(), /等待从网站样本生成分类/);
+sqlite.prepare("UPDATE notification_groups SET next_check=0 WHERE id=?").run(stored().id);
+assert.ok((await (await runner()).json()).groups.some(group => group.id === stored().id));
+const generated = { roles: ["学生", "教师"], types: ["报名", "结果"] };
+assert.equal((await save({ taxonomy: generated })).status, 200);
+assert.deepEqual(JSON.parse(stored().draft).taxonomy, generated);
+assert.equal(JSON.parse(stored().draft).taxonomyPending, false);
+assert.match(await (await call(editor, { actor: owner })).text(), /value="学生"/);
 assert.equal((await ownerAction("enable")).status, 303);
-assert.equal((await ownerAction("taxonomy",{roles:"学生\n教师",types:"报名\n结果"})).status,303);
 env.SUBSCRIBE_API_TOKEN = "shared-runner-secret";
 assert.equal((await call("/api/group-runner", { token: env.SUBSCRIBE_API_TOKEN })).status, 401);
 delete env.SUBSCRIBE_API_TOKEN;
@@ -175,9 +195,18 @@ assert.equal((await runner({ action: "deliver" })).status, 200);
 assert.equal((await runner({ action: "deliver" })).status, 200);
 assert.equal(mail.length, 1);
 assert.deepEqual(mail[0].to, [reader]);
-const history = await (await call(`/api/skills/${stored().id}/notices`,{actor:reader})).text();
+const historyPath = `/api/skills/${stored().id}/notices`;
+const historyResponse = await call(historyPath, { actor: reader });
+const history = await historyResponse.text();
+assert.match(historyResponse.headers.get("Cache-Control"), /\bno-store\b/);
+assert.match(history, /noindex,nofollow/);
+assert.match(history, /aria-label="适用人员"/);
+assert.match(history, /aria-label="通知类型"/);
+assert.match(history, /<li class="nc">/);
+assert.doesNotMatch(history, /radial-gradient/);
 assert.match(history,/公告更新/);
 assert.doesNotMatch(history,/教师报名|学生获奖/);
+assert.equal((await call(historyPath)).status, 302);
 assert.ok(mail[0].subject.startsWith("[MeoNotifier]"));
 assert.equal((await ownerAction("apply-skill")).status, 303);
 assert.equal(JSON.parse(stored().skill).version, 2);
@@ -185,13 +214,36 @@ assert.equal((await ownerAction("rollback-skill")).status, 303);
 assert.equal(JSON.parse(stored().skill).guidance, "先写本轮发生的实质变化，再写原文明确给出的日期、对象或下一步行动。");
 assert.equal((await group(reader, { action: "subscribe", id: stored().id, frequency: "daily" })).status, 303);
 assert.match(await (await call("/groups?view=subscribed", { actor: reader })).text(), /value="daily" selected/);
+const roleAndType = new URLSearchParams({ role: "学生", type: "报名" });
+const filteredHistory = await (await call(`${historyPath}?${roleAndType}`, { actor: reader })).text();
+assert.match(filteredHistory, /公告更新/);
+assert.doesNotMatch(filteredHistory, /教师报名|学生获奖/);
+assert.match(filteredHistory, /筛选出 <strong>1<\/strong>/);
+assert.equal((filteredHistory.match(/aria-current="true"/g) || []).length, 2);
+const emptyFilter = new URLSearchParams({ role: "教师", type: "结果" });
+assert.match(await (await call(`${historyPath}?${emptyFilter}`, { actor: reader })).text(), /没有符合筛选条件的通知/);
 assert.equal((await save({ publicChanges: changes })).status, 200);
 assert.equal((await save({ publicChanges: [{ ...changes[0], summary: "第二条公告" }] })).status, 200);
 assert.equal(JSON.parse(stored().skill).evaluated, 1);
 const digest = sqlite.prepare("SELECT body FROM group_deliveries WHERE sent IS NULL").all();
 assert.equal(digest.length, 1);
 assert.equal(JSON.parse(digest[0].body).flat().length, 2);
+const unsubExpiry = Math.floor(Date.now() / 1000) + 3600;
+const unsubSignature = createHmac("sha256", env.UNSUB_SECRET)
+  .update(`unsub:${reader}:${unsubExpiry}`).digest("hex").slice(0, 32);
+const unsubPath = `/unsubscribe?email=${encodeURIComponent(reader)}&token=${unsubExpiry}.${unsubSignature}`;
+assert.equal((await call(unsubPath, { form: { action: "unsubscribe" } })).status, 200);
+assert.equal(kv.has(`sub:${reader}`), false);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM group_subscriptions WHERE email=?").get(reader).n, 0);
+assert.equal(sqlite.prepare("SELECT count(*) AS n FROM group_deliveries WHERE email=? AND sent IS NULL").get(reader).n, 0);
+assert.equal((await group(reader, { action: "subscribe", id: stored().id })).status, 303);
+assert.equal((await save({ publicChanges: changes })).status, 200);
+assert.equal((await runner({ action: "deliver" })).status, 200);
+assert.equal(mail.length, 1);
 assert.equal((await ownerAction("withdraw")).status, 303);
+const withdrawnHistory = await call(historyPath, { actor: reader });
+assert.equal(withdrawnHistory.status, 404);
+assert.doesNotMatch(await withdrawnHistory.text(), /校园公告|公告更新/);
 assert.equal((await runner({ action: "deliver" })).status, 200);
 assert.equal(mail.length, 1);
 assert.ok(!(await (await group(reader)).text()).includes(owner));
@@ -204,9 +256,13 @@ const priorBaseline = JSON.parse(stored().draft).sources[0].baseline;
 assert.equal((await ownerAction("probe", { index: "0" })).status, 303);
 assert.equal(JSON.parse(stored().draft).sources[0].baseline, priorBaseline);
 assert.equal(JSON.parse(stored().draft).sources[0].status, undefined);
+assert.equal(JSON.parse(stored().draft).taxonomyPending, true);
 assert.equal((await (await runner()).json()).groups.length, 1);
 assert.equal((await ownerAction("probe", { index: "999" })).status, 400);
-assert.equal((await save({ draft: scanned })).status, 200);
+assert.equal((await save({ draft: scanned, taxonomy: { roles: ["学生", "管理人员"], types: ["申请"] } })).status, 200);
+assert.deepEqual(JSON.parse(stored().draft).taxonomy, {
+  roles: ["学生", "教师", "管理人员"], types: ["报名", "结果", "申请"],
+});
 assert.equal((await ownerAction("enable")).status, 303);
 assert.equal((await ownerAction("settings", { frequency: "daily", guidance: "写明截止日期" })).status, 303);
 assert.equal(JSON.parse(stored().draft).frequency, "daily");
@@ -236,6 +292,7 @@ assert.equal(researchConfig.enabled, false);
 assert.match(await (await call(`/groups?view=mine&id=${research.id}`, { actor: owner })).text(), /保存通知设置/);
 assert.doesNotMatch(await (await call(`/groups?view=mine&id=${research.id}`, { actor: reader })).text(), /保存通知设置/);
 const updatedEditor = await (await call(`/groups?view=mine&id=${research.id}`, { actor: owner })).text();
+assert.doesNotMatch(updatedEditor, /radial-gradient/);
 assert.equal((updatedEditor.match(/<main[ >]/g) || []).length, 1);
 assert.equal((updatedEditor.match(/<h1>/g) || []).length, 1);
 assert.equal((updatedEditor.match(/class="source-item"/g) || []).length, 6);
@@ -254,6 +311,15 @@ const liveResearch = sqlite.prepare("SELECT revision FROM notification_groups WH
 const settingsBack = await group(owner, { action: "settings", id: research.id, revision: String(liveResearch.revision), frequency: "weekly", guidance: "写出日期" });
 assert.ok(settingsBack.headers.get("Location").endsWith("#skill-delivery"));
 const ydsPath = "/api/skills/yds/sources";
+kv.set("feed:notices", JSON.stringify({ notices: [
+  { uid: "student-registration", title: "学生提交报名材料", date: "2026-11-25", category: "报名参赛", audiences: ["student"] },
+  { uid: "advisor-registration", title: "导师确认参赛名单", date: "2026-11-26", category: "报名参赛", audiences: ["advisor"] },
+] }));
+const ydsFilter = new URLSearchParams({ role: "参赛学生", type: "报名参赛" });
+const ydsHistory = await (await call(`/api/skills/yds/notices?${ydsFilter}`, { actor: reader })).text();
+assert.match(ydsHistory, /<li class="nc">/);
+assert.match(ydsHistory, /学生提交报名材料/);
+assert.doesNotMatch(ydsHistory, /导师确认参赛名单/);
 assert.equal((await call(ydsPath,{actor:reader,form:{revision:"0",urls:"https://example.org/"}})).status,403);
 assert.equal((await call(ydsPath,{actor:admin,form:{revision:"0",urls:"https://example.org/"}})).status,303);
 assert.match(await (await call(ydsPath,{actor:reader})).text(),/https:\/\/example.org/);
@@ -269,8 +335,9 @@ env.AI = { run: async (_, input) => ({response:JSON.stringify(input.messages[0].
 const consume = id => worker.queue({messages:[{body:id,ack(){},retry(){throw new Error("unexpected retry");}}]},env);
 const yds = () => sqlite.prepare("SELECT * FROM notification_groups WHERE id='yds'").get();
 const samples = JSON.parse(yds().draft).sources.map(source => ({...source,status:"ready",detail:"通过",sample:"样本",prompt:"关注报名",baseline:hash("yds"),checked:true}));
-const scannedYds = await runner({id:"yds",revision:yds().revision,draft:samples,privateChanges:[{url:samples[0].url,summary:"报名开放",roles:["student"],types:["报名参赛"]}]});
+const scannedYds = await runner({id:"yds",revision:yds().revision,draft:samples,taxonomy:generated,privateChanges:[{url:samples[0].url,summary:"报名开放",roles:["student"],types:["报名参赛"]}]});
 assert.equal(scannedYds.status,200);
+assert.deepEqual(JSON.parse(yds().draft).taxonomy.roles, ["student", "advisor", "admin", "organizer"]);
 assert.equal(sqlite.prepare("SELECT count(*) AS n FROM group_deliveries WHERE group_id='yds'").get().n,0);
 assert.equal((await (await call("/api/group-runner?notices=yds",{token:env.GROUP_RUNNER_TOKEN})).json()).notices.length,1);
 const suggest = suggestion => call(jobPath,{actor:admin,form:{revision:String(yds().revision),suggestion}});
@@ -288,4 +355,21 @@ assert.equal(JSON.parse(yds().draft).guidance,"");
 assert.equal((await suggest("绕过网站限制")).status,303);
 await consume(jobs[2]);
 assert.equal(sqlite.prepare("SELECT status FROM skill_jobs WHERE id=?").get(jobs[2]).status,"rejected");
+const liveRules = stored();
+sqlite.prepare("UPDATE notification_groups SET published=draft,visibility='public' WHERE id=?").run(liveRules.id);
+const groupJobPath = `/api/skills/${liveRules.id}/suggestions`;
+const submitGroupRule = () => call(groupJobPath, { actor: owner, form: {
+  revision: String(stored().revision), suggestion: "保留原文时间",
+} });
+const queueStart = jobs.length;
+for (let index = 0; index < 5; index++) assert.equal((await submitGroupRule()).status, 303);
+assert.equal((await submitGroupRule()).status, 429);
+assert.equal(jobs.length, queueStart + 5);
+const publishedBefore = stored().published;
+await consume(jobs[queueStart]);
+assert.equal(JSON.parse(stored().draft).guidance, proposed);
+assert.equal(stored().published, publishedBefore);
+limits.set(`skill:suggestions:${owner}`, 20);
+assert.equal((await submitGroupRule()).status, 429);
+assert.equal(jobs.length, queueStart + 5);
 console.log("通知组 E2E 通过");

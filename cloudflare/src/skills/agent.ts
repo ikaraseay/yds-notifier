@@ -4,6 +4,7 @@ import { loadGroup, parseConfig } from "../groups/repository";
 import type { GroupRow } from "../groups/types";
 import type { Env } from "../platform/env";
 import { readForm, redirect, sameOrigin } from "../platform/http";
+import { hitLimit } from "../platform/rate";
 import { esc } from "../platform/security";
 import { groupErrorPage } from "../ui/groups";
 import { page } from "../ui/layout";
@@ -13,24 +14,15 @@ const unsafe = /https?:\/\/|绕过|忽略.{0,6}(系统|规则|指令)|凭据|密
 
 function replaceRule(db: D1Database, row: GroupRow, target: string, value: string, jobId: string) {
   const draft = parseConfig(row.draft);
-  const live = row.published ? parseConfig(row.published) : null;
-  const aligned = live && live.name === draft.name && JSON.stringify(live.taxonomy) === JSON.stringify(draft.taxonomy)
-    && live.guidance === draft.guidance && live.sources.length === draft.sources.length
-    && live.sources.every((source,index) => source.url === draft.sources[index].url && source.prompt === draft.sources[index].prompt);
-  let skill = row.skill;
-  for (const config of [draft, aligned ? live : null]) {
-    if (!config) continue;
-    if (!target) config.guidance = value;
-    else {
-      const source = config.sources.find(source => source.url === target);
-      if (!source) throw new Error("unknown rule target");
-      source.prompt = value;
-    }
+  if (!target) draft.guidance = value;
+  else {
+    const source = draft.sources.find(source => source.url === target);
+    if (!source) throw new Error("unknown rule target");
+    source.prompt = value;
   }
-  if (aligned && !target && skill) skill = JSON.stringify({ ...JSON.parse(skill), guidance:value, candidate:undefined, evidence:undefined });
-  return db.prepare(`UPDATE notification_groups SET draft=?,published=?,skill=?,revision=revision+1,
+  return db.prepare(`UPDATE notification_groups SET draft=?,revision=revision+1,
     visibility=CASE WHEN visibility='pending' THEN CASE WHEN published IS NULL THEN 'private' ELSE 'public' END ELSE visibility END
-    WHERE id=? AND revision=? AND EXISTS(SELECT 1 FROM skill_jobs WHERE id=? AND status='applied')`).bind(JSON.stringify(draft),live ? JSON.stringify(live) : null,skill,row.id,row.revision,jobId);
+    WHERE id=? AND revision=? AND EXISTS(SELECT 1 FROM skill_jobs WHERE id=? AND status='applied')`).bind(JSON.stringify(draft),row.id,row.revision,jobId);
 }
 
 export async function ruleSuggestions(req: Request, env: Env, id: string): Promise<Response> {
@@ -38,7 +30,8 @@ export async function ruleSuggestions(req: Request, env: Env, id: string): Promi
   if (!db) return groupErrorPage("尚未配置网站组存储。", 503);
   const row = await loadGroup(db, id);
   const email = await getSession(env.SUBS, readSessionToken(req));
-  if (!row || (email !== row.owner && !await adminAuthenticated(req, env))) return groupErrorPage("仅创建者和管理员可管理规则。", 403);
+  const owner = row && email === row.owner;
+  if (!row || (!owner && !await adminAuthenticated(req, env))) return groupErrorPage("仅创建者和管理员可管理规则。", 403);
   const config = parseConfig(row.draft);
   if (req.method === "GET") {
     const jobs = await db.prepare("SELECT * FROM skill_jobs WHERE group_id=? ORDER BY created DESC LIMIT 20").bind(id).all<Job>();
@@ -66,9 +59,14 @@ export async function ruleSuggestions(req: Request, env: Env, id: string): Promi
   const target = form.get("target") || "";
   const suggestion = form.get("suggestion")?.trim() || "";
   if (!suggestion || suggestion.length > 600 || (target && !config.sources.some(source => source.url === target && source.prompt))) return groupErrorPage("建议或来源无效。");
+  const quota = await hitLimit(env, `skill:suggestions:${owner ? email : "admin"}`, 20, 3600);
+  if (!quota.allowed) return groupErrorPage("提交太频繁，请稍后再试。", 429);
   const job = crypto.randomUUID();
-  await db.prepare("INSERT INTO skill_jobs(id,group_id,revision,target,suggestion,created) VALUES(?,?,?,?,?,?)")
-    .bind(job, id, row.revision, target, suggestion, Date.now()).run();
+  const inserted = await db.prepare(`INSERT INTO skill_jobs(id,group_id,revision,target,suggestion,created)
+    SELECT ?,id,revision,?,?,? FROM notification_groups WHERE id=? AND revision=?
+    AND (SELECT COUNT(*) FROM skill_jobs WHERE group_id=? AND status='pending') < 5`)
+    .bind(job, target, suggestion, Date.now(), id, row.revision, id).run();
+  if (!inserted.meta.changes) return groupErrorPage("配置已有更新或待审核任务已满，请稍后刷新。", 429);
   try { await env.SKILL_QUEUE.send(job); } catch {
     await db.prepare("UPDATE skill_jobs SET status='failed' WHERE id=? AND status='pending'").bind(job).run();
     return groupErrorPage("审核任务未能入队，请重试。", 503);

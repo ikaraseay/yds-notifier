@@ -10,7 +10,7 @@ export type Source = {
 
 export type Taxonomy = { roles: string[]; types: string[] };
 export type Preference = Taxonomy & { mode: "all" | "selected" | "paused" };
-export type GroupConfig = { name: string; sources: Source[]; enabled: boolean; templateId?: string; frequency?: "instant" | "daily" | "weekly"; guidance?: string; taxonomy?: Taxonomy };
+export type GroupConfig = { name: string; sources: Source[]; enabled: boolean; templateId?: string; frequency?: "instant" | "daily" | "weekly"; guidance?: string; taxonomy?: Taxonomy; taxonomyPending?: boolean };
 export type GroupRow = {
   id: string;
   owner: string;

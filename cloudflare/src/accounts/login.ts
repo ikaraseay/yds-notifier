@@ -140,10 +140,14 @@ export async function handleLogin(req: Request, env: Env): Promise<Response> {
       429,
     );
   }
-  const dayKey = `day:${new Date().toISOString().slice(0, 10)}`;
-  const dayHit = await hitLimit(env, dayKey, cfg.maxConfirmPerDay, 86400);
-  if (!dayHit.allowed) {
-    return jsonResp({ ok: false, message: "今日登录邮件已达上限，请明天再来" }, 429);
+  const day = new Date().toISOString().slice(0, 10);
+  const dailySource = await hitLimit(env, `login:day:ip:${day}:${ip}`, cfg.maxConfirmPerDay, 86400);
+  if (!dailySource.allowed) {
+    return jsonResp({ ok: false, message: "该来源今日登录邮件已达上限，请明天再试" }, 429);
+  }
+  const dailyMailbox = await hitLimit(env, `login:day:mail:${day}:${email}`, 3, 86400);
+  if (!dailyMailbox.allowed) {
+    return jsonResp({ ok: false, message: "该邮箱今日登录邮件已达上限，请明天再试" }, 429);
   }
 
   const nonce = randomToken(24);

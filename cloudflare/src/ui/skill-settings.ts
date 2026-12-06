@@ -2,12 +2,12 @@ import type { GroupConfig } from "../groups/types";
 import { esc } from "../platform/security";
 
 /** Shared section links retain native navigation and work without JavaScript. */
-export function skillSettingsHeader(name: string, description: string, status: string, builtin = false): string {
+export function skillSettingsHeader(name: string, description: string, status: string, id: string): string {
   return `<header class="skill-heading"><p class="breadcrumb"><a href="/skills">工作台</a><span aria-hidden="true"> / </span>${esc(name)}</p>
     <div class="work-heading"><p>${esc(description)}</p><span class="work-status">${esc(status)}</span></div>
     <nav class="work-tabs section-nav" aria-label="Skill 设置">
       <a href="#skill-sources">监控来源</a><a href="#skill-rules">通知规则</a>
-      <a href="#skill-delivery">通知设置</a>${builtin ? '<a href="/api/skills/yds/notices">通知记录</a>' : '<a href="#skill-history">最近检查</a>'}
+      <a href="#skill-delivery">通知设置</a><a href="/api/skills/${encodeURIComponent(id)}/notices">通知记录</a>${id === "yds" ? "" : '<a href="#skill-history">最近检查</a>'}
     </nav></header>`;
 }
 

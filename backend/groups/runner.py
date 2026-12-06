@@ -121,9 +121,42 @@ def verify_prompt(client: AiClient, prompt: str, sample: str) -> bool:
             and bool(quote.strip()) and quote.strip() in sample)
 
 
-def scan(config: dict, probe: SiteProbe, client: AiClient, guidance: str = "", recheck: bool = False):
+def infer_taxonomy(client: AiClient, sources: list, existing: dict) -> dict | None:
+    samples = [source["sample"] for source in sources if source.get("status") == "ready" and source.get("sample")]
+    if not client.cfg.usable or not samples:
+        return None
+    result = ask(
+        client,
+        "根据网站公告正文补充两组可复用的中文标签：适用人员 roles（对象或办理人）和通知类型 types（事项类别）。"
+        "每组最多 5 项，省略已有标签、栏目导航、机构名称和单条标题。只根据样本生成，缺少证据时返回空数组。"
+        '输出 {"roles":[],"types":[]}，数组中的每项格式为 '
+        '{"label":"简短标签","sample":0,"quote":"逐字引用正文中的依据"}。sample 为 samples 中从 0 开始的索引。',
+        samples=samples, existing=existing,
+    )
+    taxonomy = {}
+    for dimension in ("roles", "types"):
+        entries = result.get(dimension)
+        if not isinstance(entries, list) or len(entries) > 5:
+            return None
+        labels = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                return None
+            label, index, quote = entry.get("label"), entry.get("sample"), entry.get("quote")
+            if (not isinstance(label, str) or not label.strip() or len(label.strip()) > 40
+                    or any(ord(char) < 32 or char in ",，" for char in label.strip())
+                    or type(index) is not int or not 0 <= index < len(samples)
+                    or not isinstance(quote, str) or not quote.strip() or quote.strip() not in samples[index]):
+                return None
+            labels.append(label.strip())
+        taxonomy[dimension] = list(dict.fromkeys(labels))
+    return taxonomy
+
+
+def scan(config: dict, probe: SiteProbe, client: AiClient, guidance: str = "", recheck: bool = False,
+         auto_taxonomy: bool = False):
     sources = []
-    changes = []
+    detected = []
     for source in config["sources"]:
         url = source["url"]
         old = source.get("baseline", "")
@@ -166,20 +199,32 @@ def scan(config: dict, probe: SiteProbe, client: AiClient, guidance: str = "", r
                 event_date = verdict.get("eventDate")
                 if isinstance(event_date, str) and len(event_date) == 10 and event_date in excerpt:
                     change["eventDate"] = event_date
-                taxonomy = config.get("taxonomy") or {}
-                if any(taxonomy.values()):
-                    classification = ask(client, "按变动内容选择适用人员 roles 与通知类型 types。仅使用 taxonomy 中的标签，"
-                                         "无依据时返回空数组。输出含 roles 和 types 数组的 JSON。",
-                                         previous=source["sample"], current=excerpt, summary=summary, taxonomy=taxonomy)
-                    if client.cfg.usable and not all(isinstance(classification.get(key), list) for key in ("roles", "types")):
-                        source.update(status="ready", detail="分类暂未完成，下轮重试。", checked=True)
-                        continue
-                    for key in ("roles", "types"):
-                        assigned = classification.get(key, [])
-                        change[key] = [label for label in taxonomy.get(key, []) if label in assigned]
-                changes.append(change)
+                detected.append((change, source, old, source["sample"]))
         source.update(status="ready", detail="已完成站点规则检查和试抓。", baseline=digest, sample=excerpt, checked=True)
-    return sources, changes
+
+    taxonomy = config.get("taxonomy") or {}
+    inferred = infer_taxonomy(client, sources, taxonomy) if auto_taxonomy else None
+    if inferred is not None:
+        taxonomy = {
+            key: list(dict.fromkeys([*taxonomy.get(key, []), *inferred[key]]))[:20]
+            for key in ("roles", "types")
+        }
+    changes = []
+    for change, source, baseline, previous in detected:
+        if auto_taxonomy and client.cfg.usable and inferred is None and not any(taxonomy.values()):
+            source.update(detail="分类暂未完成，下轮重试。", baseline=baseline, sample=previous)
+            continue
+        if any(taxonomy.values()):
+            classification = ask(client, "按变动内容选择适用人员 roles 与通知类型 types。仅使用 taxonomy 中的标签，"
+                                 "无依据时返回空数组。输出含 roles 和 types 数组的 JSON。",
+                                 previous=previous, current=source["sample"], summary=change["summary"], taxonomy=taxonomy)
+            if client.cfg.usable and not all(isinstance(classification.get(key), list) for key in ("roles", "types")):
+                source.update(detail="分类暂未完成，下轮重试。", baseline=baseline, sample=previous)
+                continue
+            for key in ("roles", "types"):
+                change[key] = [label for label in taxonomy.get(key, []) if label in classification.get(key, [])]
+        changes.append(change)
+    return sources, changes, inferred
 
 
 def run() -> None:
@@ -202,15 +247,19 @@ def run() -> None:
             if time.monotonic() >= deadline:
                 break
             config = json.loads(group["draft"])
-            draft, private_changes = scan(config, probe, client, config.get("guidance") or MONITOR_DEFAULTS["summaryGuidance"], recheck=group["visibility"] == "pending")
+            draft, private_changes, taxonomy = scan(
+                config, probe, client, config.get("guidance") or MONITOR_DEFAULTS["summaryGuidance"],
+                recheck=group["visibility"] == "pending",
+                auto_taxonomy=group["id"] != "yds" and config.get("taxonomyPending", True),
+            )
             published, public_changes = None, []
-            updates = {}
+            updates = {"taxonomy": taxonomy} if taxonomy is not None else {}
             if group["published"]:
                 skill = json.loads(group["skill"])
                 config = json.loads(group["published"])
-                published, public_changes = scan(config, probe, client, skill["guidance"])
+                published, public_changes, _ = scan(config, probe, client, skill["guidance"])
                 if public_changes and time.monotonic() < deadline:
-                    updates = skill_candidate(client, skill, config["sources"], published, public_changes)
+                    updates.update(skill_candidate(client, skill, config["sources"], published, public_changes))
             result = session.post(endpoint, json={
                 "id": group["id"], "revision": group["revision"], "draft": draft, "published": published,
                 "privateChanges": private_changes, "publicChanges": public_changes,

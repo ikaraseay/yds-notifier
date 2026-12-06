@@ -1,9 +1,6 @@
 /** 归档页共用的小工具：URL 改写、筛选 chip、日期与文案。 */
 
 import { esc } from '../../platform/security';
-import { AUDIENCE_LABELS } from '../../notices/types';
-
-export { AUDIENCE_LABELS };
 
 /**
  * 在保留其它查询参数的前提下改一个值；空字符串表示删掉该参数。
@@ -16,7 +13,7 @@ export function archiveHref(url: URL, patch: Record<string, string>): string {
     else p.set(k, v);
   }
   const qs = p.toString();
-  return qs ? `/archive?${qs}` : '/archive';
+  return qs ? `${url.pathname}?${qs}` : url.pathname;
 }
 
 /** 归档页内部链接：统一转义 `&`，否则 HTML 属性会被截断。 */
@@ -27,7 +24,16 @@ export function archiveLink(url: URL, patch: Record<string, string>): string {
 /** 单选筛选按钮（赛事 / 分类）。 */
 export function chip(label: string, href: string, active: boolean): string {
   const cls = active ? 'fb act' : 'fb';
-  return `<a class="${cls}" href="${esc(href)}">${esc(label)}</a>`;
+  return `<a class="${cls}" href="${esc(href)}"${active ? ' aria-current="true"' : ''}>${esc(label)}</a>`;
+}
+
+export function filterLinks(url: URL, key: string, label: string, all: string, active: string, options: ReadonlyMap<string, string>, scroll = false): string {
+  const links = [
+    chip(all, archiveHref(url, { [key]: '' }), !active),
+    ...Array.from(options, ([value, text]) => chip(text, archiveHref(url, { [key]: value }), value === active)),
+  ].join('');
+  return `<nav aria-label="${esc(label)}"><div class="fl">${esc(label)}</div>
+    <div${scroll ? ' class="cscr"' : ''}><div class="fr">${links}</div></div></nav>`;
 }
 
 /** 双态开关（只看重要 / 参赛者视角）。 */

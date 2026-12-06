@@ -1,4 +1,4 @@
-import { getUser, isSuppressed, sha256 } from "../accounts/auth";
+import { getSub, getUser, isConfirmed, isSuppressed, sha256 } from "../accounts/auth";
 import { sendMail } from "../mail/sender";
 import { groupRunnerToken, requireBaseUrl, type Env } from "../platform/env";
 import { jsonResp } from "../platform/http";
@@ -6,7 +6,7 @@ import { esc, safeEqual } from "../platform/security";
 import { loadGroup, parseConfig } from "./repository";
 import type { Change, GroupConfig, Skill } from "./types";
 import type { Preference } from "./types";
-import { allNotices, labelsIn, matches, matchSql } from "../skills/classification";
+import { allNotices, labelsIn, matches, matchSql, mergeInferredTaxonomy, taxonomyPending } from "../skills/classification";
 
 const HOUR = 3600000;
 const WAIT = 6 * HOUR;
@@ -57,7 +57,10 @@ export async function handleGroupRunner(req: Request, env: Env): Promise<Respons
     await env.SUBS.put("meta:group-runner:last-seen", String(now), { expirationTtl: 86400 });
     const rows = await db.prepare(`SELECT id,revision,visibility,draft,published,skill
       FROM notification_groups WHERE next_check<=? AND (id!='yds' OR json_array_length(draft,'$.sources')>0)
-      AND (published IS NOT NULL OR visibility='pending' OR json_extract(draft,'$.enabled')=1 OR EXISTS (
+      AND (published IS NOT NULL OR visibility='pending' OR json_extract(draft,'$.enabled')=1 OR
+        (id!='yds' AND COALESCE(json_extract(draft,'$.taxonomyPending'),1)=1
+          AND EXISTS (SELECT 1 FROM json_each(draft,'$.sources')
+            WHERE json_extract(value,'$.status')='ready' AND json_extract(value,'$.sample')!='')) OR EXISTS (
         SELECT 1 FROM json_each(draft,'$.sources') WHERE json_extract(value,'$.status') IS NULL))
       ORDER BY next_check,id LIMIT ?`).bind(now, MAX_GROUPS_PER_RUN).all();
     return jsonResp({ groups: rows.results });
@@ -86,6 +89,13 @@ export async function handleGroupRunner(req: Request, env: Env): Promise<Respons
   const draft = resultSources(parseConfig(row.draft), body.draft);
   const published = row.published ? resultSources(parseConfig(row.published), body.published) : null;
   if (!draft || (row.published && !published)) return jsonResp({ message: "invalid sources" }, 400);
+  if (row.id !== "yds" && taxonomyPending(draft) && draft.sources.some(source => source.status === "ready" && source.sample)) {
+    const inferred = mergeInferredTaxonomy(body.taxonomy, draft.taxonomy);
+    if (inferred) {
+      draft.taxonomy = inferred;
+      draft.taxonomyPending = false;
+    }
+  }
   const statements: D1PreparedStatement[] = [];
   let publicChanges = false;
   for (const [config, raw, shared] of [[draft, body.privateChanges, false], [published, body.publicChanges, true]] as const) {
@@ -173,7 +183,7 @@ async function deliverGroups(db: D1Database, env: Env, now: number): Promise<Res
     const subscribed = delivery.shared ? await db.prepare("SELECT preference FROM group_subscriptions WHERE group_id=? AND email=?")
       .bind(delivery.group_id, delivery.email).first<string>("preference") : row?.owner_preference || JSON.stringify(allNotices);
     if (!active || !row || !await getUser(env.SUBS, row.owner) || !subscribed || !parseConfig(active).enabled || !await getUser(env.SUBS, delivery.email) ||
-        await isSuppressed(env.SUBS, delivery.email)) {
+        !isConfirmed(await getSub(env.SUBS, delivery.email)) || await isSuppressed(env.SUBS, delivery.email)) {
       await db.prepare("DELETE FROM group_deliveries WHERE id=?").bind(delivery.id).run();
       continue;
     }

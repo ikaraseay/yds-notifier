@@ -31,9 +31,14 @@ export async function skillSources(req: Request, env: Env, id: string): Promise<
   try {
     const urls = [...new Set(form.get("urls")!.trim().split(/\s+/).filter(Boolean).map(inputUrl))];
     if (urls.length > 10) throw new Error();
+    if (id !== "yds" && urls.some(url => !config.sources.some(source => source.url === url))) config.taxonomyPending = true;
     config.sources = urls.map(url => config.sources.find(source => source.url === url) || { url, prompt: "" });
     if (id !== "yds" && form.has("roles") && form.has("types")) {
-      config.taxonomy = { roles:parseLabels(form.get("roles")!), types:parseLabels(form.get("types")!) };
+      const taxonomy = { roles:parseLabels(form.get("roles")!), types:parseLabels(form.get("types")!) };
+      if (JSON.stringify(taxonomy) !== JSON.stringify(config.taxonomy ?? { roles: [], types: [] })) {
+        config.taxonomy = taxonomy;
+        config.taxonomyPending = false;
+      }
     }
   } catch {
     return groupErrorPage("请填写最多 10 个有效的 HTTP 或 HTTPS 网址。");
