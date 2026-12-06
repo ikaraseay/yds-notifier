@@ -2,7 +2,7 @@ import { getSub, getUser, isConfirmed, isSuppressed, sha256 } from "../accounts/
 import { sendMail } from "../mail/sender";
 import { normalizeEvents } from "../notices/handler";
 import { URGENCIES } from "../notices/types";
-import { groupRunnerToken, requireBaseUrl, type Env } from "../platform/env";
+import { getConfig, groupRunnerToken, requireBaseUrl, type Env } from "../platform/env";
 import { jsonResp } from "../platform/http";
 import { esc, safeEqual } from "../platform/security";
 import { inputUrl } from "./handler";
@@ -12,7 +12,6 @@ import type { Preference } from "./types";
 import { allNotices, labelsIn, matches, matchSql, mergeInferredTaxonomy, taxonomyPending } from "../skills/classification";
 
 const HOUR = 3600000;
-const WAIT = 6 * HOUR;
 const MAX_GROUPS_PER_RUN = 10;
 
 function resultSources(before: GroupConfig, value: unknown): GroupConfig | null {
@@ -190,8 +189,9 @@ export async function handleGroupRunner(req: Request, env: Env): Promise<Respons
     }
     skill = JSON.stringify(current);
   }
+  const wait = Math.max(1, getConfig(env).groupCheckHours) * HOUR;
   statements.push(db.prepare(`UPDATE notification_groups SET draft=?,published=?,skill=?,revision=revision+1,next_check=?
-    WHERE id=? AND revision=?`).bind(JSON.stringify(draft), published ? JSON.stringify(published) : null, skill, now + WAIT, row.id, row.revision));
+    WHERE id=? AND revision=?`).bind(JSON.stringify(draft), published ? JSON.stringify(published) : null, skill, now + wait, row.id, row.revision));
   const results = await db.batch(statements);
   return results.at(-1)?.meta.changes ? jsonResp({ ok: true }) : jsonResp({ message: "stale revision" }, 409);
 }

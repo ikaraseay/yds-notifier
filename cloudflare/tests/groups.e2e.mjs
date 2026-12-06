@@ -136,12 +136,22 @@ const scanned = JSON.parse(stored().draft).sources.map((source, index) => ({
   ...source, status: "ready", detail: "通过", sample: "样本", prompt: `提示词 ${index}`, baseline: hash(String(index)), checked: true,
 }));
 assert.equal((await save({ draft: scanned, taxonomy: { roles: ["学生"], types: [""] } })).status, 200);
+{
+  const nextCheck = sqlite.prepare("SELECT next_check AS n FROM notification_groups WHERE id=?").get(stored().id).n;
+  assert.ok(Math.abs(nextCheck - (Date.now() + 24 * 3600000)) < 5 * 60 * 1000, "默认检查间隔应为 24 小时");
+}
 assert.equal(JSON.parse(stored().draft).taxonomyPending, true);
 assert.match(await (await call(editor, { actor: owner })).text(), /等待从网站样本生成分类/);
 sqlite.prepare("UPDATE notification_groups SET next_check=0 WHERE id=?").run(stored().id);
 assert.ok((await (await runner()).json()).groups.some(group => group.id === stored().id));
 const generated = { roles: ["学生", "教师"], types: ["报名", "结果"] };
+env.GROUP_CHECK_HOURS = "48";
 assert.equal((await save({ taxonomy: generated })).status, 200);
+{
+  const nextCheck = sqlite.prepare("SELECT next_check AS n FROM notification_groups WHERE id=?").get(stored().id).n;
+  assert.ok(Math.abs(nextCheck - (Date.now() + 48 * 3600000)) < 5 * 60 * 1000, "GROUP_CHECK_HOURS=48 应生效");
+}
+delete env.GROUP_CHECK_HOURS;
 assert.deepEqual(JSON.parse(stored().draft).taxonomy, generated);
 assert.equal(JSON.parse(stored().draft).taxonomyPending, false);
 assert.match(await (await call(editor, { actor: owner })).text(), /value="学生"/);

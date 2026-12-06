@@ -95,7 +95,7 @@ function editGroup(email: string, row: GroupRow, runnerReady: boolean, runnerLas
     ${!runnerReady ? '<p class="admin-feedback notice-warning" role="status">试抓服务尚未启用，请联系管理员。你仍可保存网址和通知规则。</p>' : !runnerLastSeen ? '<p class="admin-feedback" role="status">试抓已配置，等待后台任务首次连接。排队后长时间没有结果，请联系管理员检查任务。</p>' : Date.now() - runnerLastSeen > 45 * 60 * 1000 ? '<p class="admin-feedback notice-warning" role="status">后台任务超过 45 分钟未连接，试抓可能延迟，请联系管理员检查任务。</p>' : ""}
     <div class="settings-grid"><div class="settings-primary">
       <section class="settings-panel" id="skill-sources"><div class="work-heading"><div><h2>监控来源</h2><p>${draft.sources.length} / 10 个网址</p></div>${runnerReady && draft.sources.length ? form("probe", "全部重新试抓") : ""}</div>
-        <p class="sub">首次试抓建立基线，不发送历史通知。后台每 15 分钟调度，启用后每 6 小时检查更新，实际执行可能延迟。</p>
+        <p class="sub">首次试抓建立基线，不发送历史通知。后台每 15 分钟调度，启用后每 24 小时检查更新，实际执行可能延迟。</p>
         <div class="source-list">${draft.sources.map((source, index) => {
           const sourceIndex = `<input type="hidden" name="index" value="${index}">`;
           const failed = source.status === "blocked" || source.status === "error";

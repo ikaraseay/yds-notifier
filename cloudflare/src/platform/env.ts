@@ -38,6 +38,11 @@ export interface Env {
   MAX_PER_IP_HOUR?: string;
   MAX_CONFIRM_PER_DAY?: string;
   LIST_RATE_PER_HOUR?: string;
+  /**
+   * 网站组「检查更新」的间隔（小时）。默认 24（保守上限，降低来源站点的访问压力）。
+   * 设为 0 会回退到默认值。仅影响已启用监控的组；新网址/手动重试仍立即排队。
+   */
+  GROUP_CHECK_HOURS?: string;
   /** @deprecated 旧部署兼容：完整的 "名称 <地址>" */
   MAIL_FROM?: string;
 
@@ -64,6 +69,7 @@ export interface Config {
   maxPerIpHour: number;
   maxConfirmPerDay: number;
   listRatePerHour: number;
+  groupCheckHours: number;
   webhookSecret: string;
 }
 
@@ -138,6 +144,7 @@ export function getConfig(env: Env): Config {
     maxPerIpHour: positiveInt(env.MAX_PER_IP_HOUR, 10),
     maxConfirmPerDay: positiveInt(env.MAX_CONFIRM_PER_DAY, 200),
     listRatePerHour: positiveInt(env.LIST_RATE_PER_HOUR, 60),
+    groupCheckHours: positiveInt(env.GROUP_CHECK_HOURS, 24),
     webhookSecret: (env.RESEND_WEBHOOK_SECRET || "").trim(),
   };
 }
