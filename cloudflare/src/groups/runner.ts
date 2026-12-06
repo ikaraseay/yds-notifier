@@ -1,8 +1,11 @@
 import { getSub, getUser, isConfirmed, isSuppressed, sha256 } from "../accounts/auth";
 import { sendMail } from "../mail/sender";
+import { normalizeEvents } from "../notices/handler";
+import { URGENCIES } from "../notices/types";
 import { groupRunnerToken, requireBaseUrl, type Env } from "../platform/env";
 import { jsonResp } from "../platform/http";
 import { esc, safeEqual } from "../platform/security";
+import { inputUrl } from "./handler";
 import { loadGroup, parseConfig } from "./repository";
 import type { Change, GroupConfig, Skill } from "./types";
 import type { Preference } from "./types";
@@ -29,6 +32,16 @@ function resultSources(before: GroupConfig, value: unknown): GroupConfig | null 
   });
   if (sources.some(source => source === null)) return null;
   return { ...before, sources: sources as GroupConfig["sources"] };
+}
+
+function noticeLink(source: string, value: unknown): string | undefined {
+  if (typeof value !== "string") return;
+  try {
+    const link = inputUrl(value);
+    return new URL(link).origin === new URL(source).origin ? link : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function deliveryTime(now: number, freq: string): number {
@@ -103,19 +116,35 @@ export async function handleGroupRunner(req: Request, env: Env): Promise<Respons
     const changes: Change[] = raw.filter((item): item is Change => item && typeof item.summary === "string" &&
       config.sources.some(source => source.url === item.url && source.status === "ready")).slice(0, 10);
     if (!changes.length) continue;
-    const classified = changes.map(c => ({ url: c.url, summary: c.summary.slice(0, 800),
-      roles: labelsIn(c.roles, config.taxonomy?.roles || []), types: labelsIn(c.types, config.taxonomy?.types || []) }));
+    const classified: Change[] = changes.map(c => {
+      const title = typeof c.title === "string" ? c.title.trim().slice(0, 300) : undefined;
+      const detailUrl = noticeLink(c.url, c.detailUrl);
+      const aiEvents = normalizeEvents(c.aiEvents).filter(event => event.kind === "event" || event.kind === "deadline");
+      const attachments = Array.isArray(c.attachments) ? c.attachments.slice(0, 5).flatMap(item => {
+        const url = noticeLink(c.url, item?.url);
+        return typeof item?.name === "string" && item.name.trim() && url ? [{ name: item.name.trim().slice(0, 200), url }] : [];
+      }) : [];
+      return { url: c.url, summary: c.summary.slice(0, 800), title, detailUrl,
+        action: typeof c.action === "string" ? c.action.trim().slice(0, 240) : undefined,
+        aiUrgency: c.aiUrgency && URGENCIES.includes(c.aiUrgency) ? c.aiUrgency : undefined,
+        changeKind: c.changeKind === "changed" ? c.changeKind : undefined,
+        aiEvents: aiEvents.length ? aiEvents : undefined, attachments: attachments.length ? attachments : undefined,
+        roles: labelsIn(c.roles, config.taxonomy?.roles || []), types: labelsIn(c.types, config.taxonomy?.types || []) };
+    });
     for (const [index, change] of changes.entries()) {
       const day = change.eventDate;
       if (typeof day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day))
         && new Date(day).toISOString().startsWith(day) && config.sources.some(s => s.url === change.url && s.sample?.includes(day))) {
-        Object.assign(classified[index], { eventDate: day });
+        classified[index].eventDate = day;
       }
     }
     const message = JSON.stringify(classified);
     for (const change of classified) {
       // 按内容去重：配置修订号变化不应把同一条变化再次推送。
-      const noticeId = await sha256(`${row.id}:${Number(shared)}:${change.url}:${change.summary}`);
+      const item = change.detailUrl || change.title || change.aiEvents?.length
+        ? JSON.stringify([change.detailUrl, change.title, change.summary, change.aiEvents])
+        : change.summary;
+      const noticeId = await sha256(`${row.id}:${Number(shared)}:${change.url}:${item}`);
       statements.push(db.prepare(`INSERT OR IGNORE INTO skill_notices SELECT ?,id,?,?,? FROM notification_groups
         WHERE id=? AND revision=?`).bind(noticeId, Number(shared), now, JSON.stringify(change), row.id, row.revision));
     }
@@ -190,7 +219,10 @@ async function deliverGroups(db: D1Database, env: Env, now: number): Promise<Res
     const allowed = new Set(parseConfig(active).sources.filter(source => source.status === "ready").map(source => source.url));
     const preference = JSON.parse(subscribed) as Preference;
     const content = [...new Set((JSON.parse(delivery.body) as (Change | Change[])[]).flat()
-      .filter(change => allowed.has(change.url) && matches(change, preference)).map(change => [change.summary, [...(change.roles || []), ...(change.types || [])].join(" · "), change.url].filter(Boolean).join("\n")))].join("\n\n");
+      .filter(change => allowed.has(change.url) && matches(change, preference)).map(change => [
+        change.title, change.summary, change.action, change.aiEvents?.map(event => `${event.label || "日程"}：${event.date}`).join(" · "),
+        [...(change.roles || []), ...(change.types || [])].join(" · "), change.detailUrl || change.url,
+      ].filter(Boolean).join("\n")))].join("\n\n");
     if (!content) {
       await db.prepare("DELETE FROM group_deliveries WHERE id=?").bind(delivery.id).run();
       continue;

@@ -8,6 +8,7 @@ import { esc } from "../platform/security";
 import { groupErrorPage } from "../ui/groups";
 import { page } from "../ui/layout";
 import { parseLabels } from "./classification";
+import { monitorSources, YDS_SOURCES } from "./catalog";
 
 export async function skillSources(req: Request, env: Env, id: string): Promise<Response> {
   const admin = await adminAuthenticated(req, env);
@@ -19,9 +20,11 @@ export async function skillSources(req: Request, env: Env, id: string): Promise<
   if (!row || (!manage && !row.published && id !== "yds")) return groupErrorPage("未找到通知组。", 404);
   const config = parseConfig(manage || id === "yds" ? row.draft : row.published!);
   if (req.method === "GET") {
-    return page({ title: config.name, heading: `${config.name} · 共享来源`, body: `
+    const sources = monitorSources(config);
+    return page({ title: config.name, heading: `${config.name} · 监控来源`, body: `
+      ${id === "yds" ? `<h2>官方来源</h2><ul>${YDS_SOURCES.map(source => `<li><a href="${esc(source.url)}">${esc(source.name)}</a></li>`).join("")}</ul><h2>共享来源</h2>` : ""}
       <p>这些网址的更新会按此 Skill 的人员和通知类型推送。</p>
-      <ul>${config.sources.map(source => `<li>${esc(source.url)} · ${esc(source.detail || "等待试抓")}</li>`).join("") || "<li>暂无自定义网址</li>"}</ul>
+      <ul>${config.sources.map((source, index) => `<li><a href="${esc(source.url)}">${esc(sources[index].name)}</a> · ${esc(source.detail || "等待试抓")}</li>`).join("") || "<li>暂无自定义网址</li>"}</ul>
       ${manage ? `<form method="post"><input type="hidden" name="revision" value="${row.revision}"><label>监控网址，每行一个<textarea class="field" name="urls" rows="6" maxlength="10000">${esc(config.sources.map(source => source.url).join("\n"))}</textarea></label>${id !== "yds" ? `<label>适用人员，每行一项<textarea class="field" name="roles">${esc((config.taxonomy?.roles || []).join("\n"))}</textarea></label><label>通知类型，每行一项<textarea class="field" name="types">${esc((config.taxonomy?.types || []).join("\n"))}</textarea></label>` : ""}<button type="submit">保存设置</button></form><a href="/api/skills/${encodeURIComponent(id)}/suggestions">规则和改进建议</a>` : ""}
       <a href="${id === "yds" ? "/skills/yds" : "/groups"}">返回通知设置</a>` });
   }

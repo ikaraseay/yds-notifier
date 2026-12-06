@@ -445,7 +445,9 @@ a { color: inherit; }
   line-height: 2;
 }
 .srcbar a { color: var(--blue); text-decoration: underline; text-underline-offset: 2px; font-weight: 600; }
-.srcbar .sep { margin: 0 4px; color: #ccc; }
+.srcbar h2 { font-size: 16px; }
+.srcbar ul { margin: 6px 0 0; padding-inline-start: 1.25em; overflow-wrap: anywhere; }
+.source-new-window { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .footer { margin-top: 24px; padding: 16px 20px; text-align: center; font-size: 12px; color: var(--meta); }
 .footer a { color: var(--blue); text-decoration: underline; text-underline-offset: 2px; }

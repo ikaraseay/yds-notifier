@@ -38,8 +38,16 @@ export function filterLinks(url: URL, key: string, label: string, all: string, a
 
 /** 双态开关（只看重要 / 参赛者视角）。 */
 export function toggle(label: string, href: string, on: boolean): string {
-  return `<a class="tw" href="${esc(href)}"><span>${esc(label)}</span>`
-    + `<span class="tb${on ? ' on' : ''}"></span></a>`;
+  return `<a class="tw" href="${esc(href)}"${on ? ' aria-current="true"' : ''}><span>${esc(label)}</span>`
+    + `<span class="tb${on ? ' on' : ''}" aria-hidden="true"></span></a>`;
+}
+
+export function renderMonitorSources(sources: ReadonlyArray<{ url: string; name: string }>): string {
+  if (!sources.length) return '';
+  return `<section id="monitor-sources" class="srcbar" aria-labelledby="monitor-sources-heading">
+    <h2 id="monitor-sources-heading">监控来源</h2>
+    <ul>${sources.map(({ url, name }) => `<li><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(name)}<span class="source-new-window">（新窗口）</span></a></li>`).join('')}</ul>
+  </section>`;
 }
 
 /** 站点面向国内用户，统一按北京时间取「今天」，避免 UTC 跨日出错。 */

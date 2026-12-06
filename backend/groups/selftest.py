@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from .probe import Blocked, SiteProbe, request_page
-from .runner import DEFAULT_MONITOR_PROMPT, infer_taxonomy, run, scan, skill_candidate
+from .runner import DEFAULT_MONITOR_PROMPT, build_change, infer_taxonomy, run, scan, skill_candidate
 
 
 def main():
@@ -34,6 +34,11 @@ def main():
     with patch("backend.groups.probe.request_page", return_value=(200, "", "text/plain", b"User-agent: MeoNotifier\nDisallow: /news")) as http:
         sources, _, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]}, SiteProbe(), client)
         assert sources[0]["status"] == "blocked" and http.call_count == 1
+
+    with patch("backend.groups.probe.request_page", side_effect=[(404, "", "", b""), (302, "/authserver/login", "", b"")]) as http:
+        sources, changes, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]}, SiteProbe(), client)
+        assert sources[0]["status"] == "blocked" and "需要登录" in sources[0]["detail"] and not changes
+        assert http.call_count == 2
 
     def fixture(address):
         if address.endswith("/robots.txt") or address.endswith("/llms.txt"):
@@ -96,6 +101,27 @@ def main():
         sources, classified, generated = scan(config, probe, client, auto_taxonomy=True)
         assert generated is None and not classified
         assert sources[0]["baseline"] == "old" and sources[0]["sample"] == old[0]["sample"]
+    title = "关于开展本年度研究生科研项目申报的通知"
+    href = "/notice.htm"
+    excerpt = f"新闻栏目\n{title} {href}"
+    detail = "请在2027年1月8日前提交材料，2027年1月12日答辩。\n申请表 /forms/apply.pdf\n校外表单 https://other.test/form.pdf"
+    probe = SimpleNamespace(sample=MagicMock(return_value=(detail, "")))
+    verdict = {"title": title, "href": href, "summary": "开放申报", "changeKind": "changed"}
+    metadata = {"action": "提交申请材料", "aiUrgency": "high", "aiEvents": [
+        {"kind": "deadline", "label": "申报截止", "evidence": "2027年1月8日"},
+        {"kind": "event", "label": "答辩", "evidence": "2027年1月12日"},
+        {"kind": "deadline", "label": "杜撰日期", "evidence": "2027年1月30日"},
+    ]}
+    with patch("backend.groups.runner.ask", return_value=metadata):
+        change, evidence = build_change(client, probe, url, excerpt, verdict, "")
+        probe.sample.assert_called_once_with("https://source.test/notice.htm")
+        assert change["detailUrl"].endswith(href) and change["title"] == title and evidence == detail
+        assert change["action"] == "提交申请材料" and change["changeKind"] == "changed"
+        assert [(event["date"], event["kind"]) for event in change["aiEvents"]] == [("2027-01-08", "deadline"), ("2027-01-12", "event")]
+        assert change["attachments"] == [{"name": "申请表", "url": "https://source.test/forms/apply.pdf"}]
+    probe.sample.side_effect = Blocked("需要登录")
+    change, _ = build_change(client, probe, url, excerpt, verdict, "")
+    assert "detailUrl" not in change and "aiEvents" not in change
     candidate = {"candidate": "标出原文给出的新截止日"}
     improved = {"relevant": True, "summary": "奖学金申请延期至 11 月 20 日"}
     quiet = {"relevant": False}

@@ -34,6 +34,7 @@ from .yds.mailer import build_html, build_subject, build_text, sort_notices
 from .store.lock import RunLock
 from .yds.models import Attachment, Notice, by_recency
 from .yds.personas import (
+    AUDIENCE_NAMES,
     AUDIENCES,
     CONTEST_IDS,
     CONTESTS,
@@ -268,32 +269,35 @@ def main() -> int:
     check("HTML 带更新角标", ">更新</span>" in build_html([upd]))
     check("头部文案区分更新", "有更新" in build_html([upd]))
 
-    print("\n[9b] 角色分区只列出订阅者勾选的角色")
+    print("\n[9b] 通知卡片按订阅偏好显示角色标签")
     stu = _notice("报名通知", uid="p1", audiences=["student"])
     adm = _notice("培养单位审核通知", uid="p2", audiences=["admin"])
     only_stu = build_html([stu], audiences=["student"])
     check("只显示勾选的角色", "参赛学生" in only_stu and "指导教师" not in only_stu)
-    check("组标题就是角色名", "你需要做什么" not in only_stu and "请关注" not in only_stu)
     check("卡片不再写「要做什么：」", "要做什么" not in only_stu)
     check("纯文本也不再写「要做什么：」", "要做什么" not in build_text([stu]))
     no_roles = build_html([stu, adm])
     check("未设置角色时展示全部", "参赛学生" in no_roles and "培养单位" in no_roles)
     shared = _notice("报名与审核都相关的通知", uid="p4", audiences=["student", "advisor"])
     card_only = build_html([shared], audiences=["student"])
-    check("卡片「面向」只列勾选角色", "面向：参赛学生" in card_only and "指导教师" not in card_only)
-    both = _notice("报名与审核都相关的通知", uid="p3", audiences=["student", "admin"])
+    check("卡片只列勾选的角色标签", ">参赛学生</span>" in card_only and "指导教师" not in card_only)
+    both = _notice("报名与审核都相关的通知", uid="p3", audiences=["student", "admin", "student"])
     overlap = build_html([both], audiences=["student", "admin"])
-    head = overlap.split("按赛事汇总")[0]
-    check("同一通知在适用的多个角色下都出现", head.count(both.title) == 2,
-          str(head.count(both.title)))
-    check("两个角色标题都在", "参赛学生" in head and "培养单位" in head)
-    # 回归守卫：勾选全部视角时不能再折叠成只剩「参赛学生」
+    check("跨角色通知只显示一次", overlap.count(both.title) == 1, str(overlap.count(both.title)))
+    check("同张卡片显示两个角色标签", overlap.count("面向：") == 1
+          and overlap.count(">参赛学生</span>") == 1 and overlap.count(">培养单位</span>") == 1)
+    both.ai_urgency = "low"
+    compact = build_html([both], compact_low=True, audiences=["student", "admin"])
+    check("摘要简版也显示去重后的角色标签", compact.count(both.title) == 1
+          and compact.count(">参赛学生</span>") == 1 and compact.count(">培养单位</span>") == 1)
+    text = build_text([both], audiences=["student", "admin"])
+    check("纯文本只显示一条通知和一组角色", text.count(both.title) == 1
+          and text.count("面向：参赛学生 / 培养单位") == 1)
     org = _notice("承办方赛区安排", uid="p5", audiences=["organizer"])
     all_roles = build_html([both, org, shared], audiences=list(AUDIENCES))
-    all_head = all_roles.split("按赛事汇总")[0]
     check("勾选全角色时四个视角都在", all(
-        name in all_head for name in ("参赛学生", "指导教师", "培养单位", "分赛区")
-    ), all_head[:120])
+        f">{name}</span>" in all_roles for name in (AUDIENCE_NAMES[role] for role in AUDIENCES)
+    ))
 
     print("\n[9c] 已结束的通知不再写进邮件")
     old = _notice("数学建模赛题下载提醒", uid="e1", audiences=["student"])

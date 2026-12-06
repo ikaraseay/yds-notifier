@@ -64,7 +64,7 @@ const signature = createHmac("sha256", env.ADMIN_SESSION_SECRET)
 const admin = `__Host-yds_admin=${expires}.${signature}`;
 for (const email of users) {
   kv.set(`session:${hash(email)}`, JSON.stringify({ email, exp: expires * 1000 }));
-  kv.set(`user:${email}`, JSON.stringify({ email, status: "confirmed" }));
+  kv.set(`user:${email}`, JSON.stringify({ email, status: "confirmed", createdAt: "2025-01-01T00:00:00.000Z" }));
   kv.set(`sub:${email}`, JSON.stringify({ email, status: "confirmed" }));
 }
 const mail = [];
@@ -219,7 +219,8 @@ const filteredHistory = await (await call(`${historyPath}?${roleAndType}`, { act
 assert.match(filteredHistory, /公告更新/);
 assert.doesNotMatch(filteredHistory, /教师报名|学生获奖/);
 assert.match(filteredHistory, /筛选出 <strong>1<\/strong>/);
-assert.equal((filteredHistory.match(/aria-current="true"/g) || []).length, 2);
+assert.match(filteredHistory, /role=[^"]+" aria-current="true"/);
+assert.match(filteredHistory, /type=[^"]+" aria-current="true"/);
 const emptyFilter = new URLSearchParams({ role: "教师", type: "结果" });
 assert.match(await (await call(`${historyPath}?${emptyFilter}`, { actor: reader })).text(), /没有符合筛选条件的通知/);
 assert.equal((await save({ publicChanges: changes })).status, 200);
@@ -288,6 +289,8 @@ const research = sqlite.prepare("SELECT * FROM notification_groups WHERE json_ex
 const researchConfig = JSON.parse(research.draft);
 assert.equal(researchConfig.sources.length, 6);
 assert.ok(researchConfig.sources.every(source => source.prompt.includes("截止")));
+assert.ok(researchConfig.sources.some(source => source.url.endsWith("/gra/6069/list.htm")));
+assert.ok(researchConfig.sources.every(source => !source.url.includes("/jwc/")));
 assert.equal(researchConfig.enabled, false);
 assert.match(await (await call(`/groups?view=mine&id=${research.id}`, { actor: owner })).text(), /保存通知设置/);
 assert.doesNotMatch(await (await call(`/groups?view=mine&id=${research.id}`, { actor: reader })).text(), /保存通知设置/);
@@ -310,6 +313,46 @@ assert.equal(returnToOverview.headers.get("Location"), "/skills?done=pause");
 const liveResearch = sqlite.prepare("SELECT revision FROM notification_groups WHERE id=?").get(research.id);
 const settingsBack = await group(owner, { action: "settings", id: research.id, revision: String(liveResearch.revision), frequency: "weekly", guidance: "写出日期" });
 assert.ok(settingsBack.headers.get("Location").endsWith("#skill-delivery"));
+const researchSources = researchConfig.sources.map(source => ({
+  ...source, status: "ready", detail: "通过", sample: "科研申请样本", baseline: hash(source.url), checked: true,
+}));
+const researchRow = () => sqlite.prepare("SELECT * FROM notification_groups WHERE id=?").get(research.id);
+assert.equal((await runner({ id: research.id, revision: researchRow().revision, draft: researchSources })).status, 200);
+assert.equal((await group(owner, { action: "enable", id: research.id, revision: String(researchRow().revision) })).status, 303);
+const researchSource = researchSources[0].url;
+const detailUrl = new URL("/article.htm", researchSource).href;
+assert.equal((await runner({ id: research.id, revision: researchRow().revision, draft: researchSources, privateChanges: [
+  { url: researchSource, title: "科研项目申报", summary: "本年度项目开放申请", detailUrl, action: "提交申请书",
+    roles: ["研究生"], types: ["项目申报"], aiUrgency: "high", changeKind: "changed",
+    attachments: [{ name: "申请表", url: new URL("/application.pdf", researchSource).href }, { name: "外站链接", url: "https://other.test/a.pdf" }],
+    aiEvents: [{ date: "2027-01-08", kind: "deadline", label: "申报截止" }, { date: "2027-01-12", kind: "event", label: "项目答辩" },
+      { date: "2027-02-31", kind: "deadline", label: "无效日期" }] },
+  { url: researchSources[1].url, title: "普通动态", summary: "学术活动的日常动态", aiUrgency: "normal" },
+] })).status, 200);
+const researchPath = `/api/skills/${research.id}`;
+const researchArchive = await (await call(`${researchPath}/notices?important=1`, { actor: owner })).text();
+assert.match(researchArchive, /监控来源[\s\S]*桂电科研院/);
+assert.match(researchArchive, /通知来源/);
+assert.match(researchArchive, /article\.htm[^>]*>科研项目申报/);
+assert.match(researchArchive, /提交申请书[\s\S]*application\.pdf[^>]*>申请表/);
+assert.doesNotMatch(researchArchive, /普通动态|external\.test|other\.test|无效日期/);
+assert.match(researchArchive, /日历视图/);
+const researchMonth = await (await call(`${researchPath}/notices?view=cal&m=2027-01`, { actor: owner })).text();
+assert.match(researchMonth, /id="d-2027-01-08"/);
+assert.match(researchMonth, /id="d-2027-01-12"/);
+const readLink = pattern => new URL(researchArchive.match(pattern)[1].replaceAll("&amp;", "&"), env.PUBLIC_BASE_URL);
+const rssLink = readLink(/href="([^"]+)"[^>]*>订阅 RSS/);
+const calendarLink = readLink(/href="([^"]+)"[^>]*>打开个人日历订阅地址/);
+assert.equal((await call(rssLink.pathname)).status, 401);
+const researchRss = await call(rssLink.pathname + rssLink.search);
+assert.match(researchRss.headers.get("Cache-Control"), /no-store/);
+assert.match(await researchRss.text(), /<title>科研项目申报<\/title>/);
+const researchIcs = await (await call(calendarLink.pathname + calendarLink.search)).text();
+assert.match(researchIcs, /DTSTART;VALUE=DATE:20270108[\s\S]*TRIGGER:-P3D[\s\S]*DTSTART;VALUE=DATE:20270112/);
+assert.doesNotMatch(researchIcs, /普通动态|UID:schedule:/);
+calendarLink.searchParams.delete("skill");
+assert.equal((await call(calendarLink.pathname + calendarLink.search)).status, 401);
+assert.equal((await call(`${researchPath}/notices`, { actor: reader })).status, 404);
 const ydsPath = "/api/skills/yds/sources";
 kv.set("feed:notices", JSON.stringify({ notices: [
   { uid: "student-registration", title: "学生提交报名材料", date: "2026-11-25", category: "报名参赛", audiences: ["student"] },
@@ -372,4 +415,21 @@ assert.equal(stored().published, publishedBefore);
 limits.set(`skill:suggestions:${owner}`, 20);
 assert.equal((await submitGroupRule()).status, 429);
 assert.equal(jobs.length, queueStart + 5);
+const retained = { url: researchSource, prompt: "保留自定义规则", baseline: hash(researchSource), status: "ready" };
+const oldResearch = JSON.stringify({ ...researchConfig, sources: [
+  { url: "https://www.guet.edu.cn/jwc/", prompt: "旧教务处" },
+  { url: "https://www.guet.edu.cn/nyy/", prompt: "旧南研院首页" },
+  retained,
+] });
+sqlite.prepare("UPDATE notification_groups SET draft=?,published=?,visibility='pending' WHERE id=?").run(oldResearch, oldResearch, research.id);
+sqlite.exec(readFileSync(new URL("../group-migrations/0003_research_public_sources.sql", import.meta.url), "utf8"));
+const migrated = researchRow();
+assert.deepEqual(JSON.parse(migrated.draft).sources, [
+  { url: "https://www.guet.edu.cn/gra/6069/list.htm", prompt: "" },
+  { url: "https://www.guet.edu.cn/nyy/tzgg_6488/list.htm", prompt: "" },
+  retained,
+]);
+assert.equal(JSON.parse(migrated.draft).taxonomyPending, true);
+assert.equal(migrated.visibility, "public");
+assert.deepEqual(JSON.parse(migrated.published).sources.map(source => source.url), ["https://www.guet.edu.cn/nyy/", researchSource]);
 console.log("通知组 E2E 通过");

@@ -12,8 +12,9 @@
 
 import { esc } from '../../platform/security';
 import { isDay, scheduleEntries } from '../../notices/schedule';
-import type { ContestSchedule, Notice } from '../../notices/types';
+import type { ContestSchedule } from '../../notices/types';
 import { archiveLink, shortSource, todayCN, weekdayOf } from './common';
+import type { NoticeCard } from './list';
 
 /** 摊平后的日历节点：可能来自通知的 AI 事件，也可能来自官方赛程表。 */
 export interface CalEvent {
@@ -37,11 +38,11 @@ const MAX_DAYS = 62;
 const pad2 = (n: number): string => String(n).padStart(2, '0');
 
 /** 把通知与官方赛程摊平成按日排序的事件流。 */
-export function buildCalendarEvents(notices: Notice[], schedule: ContestSchedule[]): CalEvent[] {
+export function buildCalendarEvents(notices: NoticeCard[], schedule: ContestSchedule[]): CalEvent[] {
   const out: CalEvent[] = [];
 
   for (const n of notices) {
-    const source = shortSource(n.source);
+    const source = n.source ? shortSource(n.source) : '';
     // 只收「有真实日期的节点」：AI 抽出的多日程，或确定性规则抽到的 deadline。
     // 绝不回落到发布日期——那正是当初「日历只显示发布日期」的老 bug，
     // 而且会让每个普通动态都在发布当天多出一个假日程，把月历糊满。
@@ -200,7 +201,7 @@ function renderDayGroups(groups: Array<[string, CalEvent[]]>, total: number): st
 }
 
 /** 日历视图主入口。`monthParam` 为 `?m=YYYY-MM`，空则用当月。 */
-export function renderCalendar(events: CalEvent[], monthParam: string, url: URL): string {
+export function renderCalendar(events: CalEvent[], monthParam: string, url: URL, showOfficial: boolean): string {
   const cur = parseMonth(monthParam);
   const thisMonth = parseMonth('');
   const today = todayCN();
@@ -233,7 +234,7 @@ export function renderCalendar(events: CalEvent[], monthParam: string, url: URL)
   const tailBlanks = Array.from({ length: tail }, () => '<div class="cd om"></div>').join('');
 
   const summary = monthEvents.length
-    ? `本月 ${monthEvents.length} 个节点 · 覆盖 ${contests.size} 项赛事`
+    ? `本月 ${monthEvents.length} 个节点${contests.size ? ` · 覆盖 ${contests.size} 项赛事` : ''}`
     : '本月暂无节点';
 
   return `<div class="calv" id="cal">
@@ -249,8 +250,8 @@ export function renderCalendar(events: CalEvent[], monthParam: string, url: URL)
 
   <div class="cleg">
     <span><span class="d dl"></span> 截止日期</span>
-    <span><span class="d ev"></span> 赛事活动</span>
-    <span><span class="d sc"></span> 官方赛程</span>
+    <span><span class="d ev"></span> ${showOfficial ? '赛事活动' : '活动日程'}</span>
+    ${showOfficial ? '<span><span class="d sc"></span> 官方赛程</span>' : ''}
     <span>右上角数字 = 当天节点数，点格子看当天日程</span>
   </div>
 

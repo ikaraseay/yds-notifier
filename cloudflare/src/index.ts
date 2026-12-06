@@ -23,7 +23,7 @@ import { handleResendWebhook } from "./mail/webhook";
 import { handleGroupAdmin } from "./groups/admin";
 import { handleSkills } from "./skills/handler";
 import { skillSources } from "./skills/sources";
-import { noticeHistory } from "./skills/history";
+import { noticeHistory, skillFeed } from "./skills/history";
 import { skillApi } from "./skills/api";
 import { reviewRule, ruleSuggestions } from "./skills/agent";
 import { handleGroups } from "./groups/handler";
@@ -104,6 +104,8 @@ export default {
       if (section) return ["GET","POST"].includes(m) ? await skillApi(req,env,section[1],section[2]) : methodNotAllowed("GET, POST");
       const history = /^\/api\/skills\/([\w-]+)\/notices$/.exec(p);
       if (history) return m === "GET" ? await noticeHistory(req,env,history[1]) : methodNotAllowed("GET");
+      const feed = /^\/api\/skills\/([\w-]+)\/feed\.xml$/.exec(p);
+      if (feed) return m === "GET" ? await skillFeed(req, env, feed[1]) : methodNotAllowed("GET");
       const suggestions = /^\/api\/skills\/([\w-]+)\/suggestions$/.exec(p);
       if (suggestions) {
         if (m !== "GET" && m !== "POST") return methodNotAllowed("GET, POST");

@@ -22,5 +22,7 @@ export function scheduleEntries(s: ContestSchedule): ScheduleEntry[] {
 
 /** 严格校验 YYYY-MM-DD（含真实日期，排除 2026-02-31）。 */
 export function isDay(s: string): boolean {
-  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(new Date(`${s}T00:00:00Z`).getTime());
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const date = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === s;
 }

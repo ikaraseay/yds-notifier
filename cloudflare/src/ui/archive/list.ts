@@ -5,8 +5,8 @@ import type { Notice } from '../../notices/types';
 import { AUDIENCE_LABELS } from '../../notices/types';
 
 export type NoticeCard = Pick<Notice, 'date' | 'title' | 'url' | 'summary'>
-  & Partial<Pick<Notice, 'stage' | 'source' | 'contest' | 'aiSummary' | 'aiEvents' | 'deadline' | 'action' | 'changeKind' | 'aiUrgency'>>
-  & { roles?: string[]; types?: string[] };
+  & Partial<Pick<Notice, 'stage' | 'source' | 'contest' | 'audiences' | 'aiSummary' | 'aiEvents' | 'deadline' | 'action' | 'changeKind' | 'aiUrgency' | 'attachments'>>
+  & { roles?: string[]; types?: string[]; sourceUrl?: string };
 
 export function contestCard(notice: Notice): NoticeCard {
   return {
@@ -14,11 +14,6 @@ export function contestCard(notice: Notice): NoticeCard {
     roles: notice.audiences?.map(role => AUDIENCE_LABELS[role] ?? role),
     types: notice.category ? [notice.category] : [],
   };
-}
-
-/** 日期倒序（YYYY-MM-DD 可直接按字符串比较）。 */
-export function sortByDateDesc(notices: Notice[]): Notice[] {
-  return [...notices].sort((a, b) => b.date.localeCompare(a.date));
 }
 
 /** 一条通知：日期 / 阶段 / 来源 / 赛事 → 标题 → 摘要 → 日程 → 要做什么 → 面向 → 徽标。 */
@@ -31,7 +26,9 @@ function renderCard(n: NoticeCard): string {
 
   const meta = [`<span>${esc(n.date)}</span>`];
   if (n.stage && n.stage !== '其他') meta.push(`<span class="stg">${esc(n.stage)}</span>`);
-  if (n.source) meta.push(`<span>${esc(n.source)}</span>`);
+  if (n.source) meta.push(n.sourceUrl && n.sourceUrl !== n.url
+    ? `<a href="${esc(n.sourceUrl)}" target="_blank" rel="noopener noreferrer">${esc(n.source)}</a>`
+    : `<span>${esc(n.source)}</span>`);
   if (n.contest) meta.push(`<span class="ctg">${esc(n.contest)}</span>`);
   for (const type of n.types ?? []) meta.push(`<span class="stg">${esc(type)}</span>`);
 
@@ -56,6 +53,9 @@ function renderCard(n: NoticeCard): string {
   }
 
   const action = n.action ? `<div class="ar"><span class="lb">要做什么：</span>${esc(n.action)}</div>` : '';
+  const attachments = n.attachments?.filter(file => file.url && file.name);
+  const files = attachments?.length ? `<div class="ar"><span class="lb">附件：</span>${attachments.map(file =>
+    `<a href="${esc(file.url)}" target="_blank" rel="noopener noreferrer">${esc(file.name)}</a>`).join(' · ')}</div>` : '';
 
   const auds = n.roles || [];
   const audience = auds.length
@@ -66,7 +66,7 @@ function renderCard(n: NoticeCard): string {
 
   const badges: string[] = [];
   if (n.changeKind === 'changed') badges.push('<span class="badge upd">更新</span>');
-  if (n.aiUrgency === 'critical') badges.push('<span class="badge crit">重要</span>');
+  if (n.aiUrgency === 'critical' || n.aiUrgency === 'high') badges.push('<span class="badge crit">重要</span>');
 
   return `<li class="nc">
   <div class="mr">${meta.join('')}</div>
@@ -74,6 +74,7 @@ function renderCard(n: NoticeCard): string {
   ${summary}
   ${eventHtml}
   ${action}
+  ${files}
   ${audience}
   ${badges.length ? `<div class="badges">${badges.join('')}</div>` : ''}
 </li>`;

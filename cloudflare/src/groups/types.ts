@@ -1,3 +1,5 @@
+import type { AiEvent, Attachment, Notice } from "../notices/types";
+
 export type Source = {
   url: string;
   prompt: string;
@@ -25,4 +27,13 @@ export type GroupRow = {
 };
 
 export type Skill = { version: number; guidance: string; candidate?: string; evidence?: string; evaluated?: number };
-export type Change = { url: string; summary: string; roles?: string[]; types?: string[]; eventDate?: string };
+export type Change = {
+  url: string;
+  summary: string;
+  roles?: string[];
+  types?: string[];
+  eventDate?: string;
+  detailUrl?: string;
+  aiEvents?: AiEvent[];
+  attachments?: Attachment[];
+} & Partial<Pick<Notice, "title" | "action" | "aiUrgency" | "changeKind">>;

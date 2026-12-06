@@ -20,6 +20,8 @@ from ..crawl.robots import parse
 ROBOTS_AGENT = "MeoNotifier"
 MAX_BYTES = 1024 * 1024
 KEY_NAMES = re.compile(r"token|key|secret|pass|auth|signature|session", re.IGNORECASE)
+LOGIN_PATH = re.compile(r"/(?:authserver|cas/login|sso/login|login|signin|sign-in)(?:[./]|$)", re.IGNORECASE)
+LOGIN_TITLE = re.compile(r"^(?:统一身份认证|登录|登陆|请先登录|sign in|log in|login)\b", re.IGNORECASE)
 
 
 class Blocked(ValueError):
@@ -90,6 +92,8 @@ class SiteProbe:
         for _ in range(6):
             target = public_url(url)
             if check_rules:
+                if LOGIN_PATH.search(target.path):
+                    raise Blocked("此来源需要登录，请改用公开公告栏目。")
                 origin = f"{target.scheme}://{target.netloc}"
                 if origin not in self.rules:
                     status, _, data = self.download(origin + "/robots.txt", False)
@@ -130,6 +134,8 @@ class SiteProbe:
 
     def extract(self, url: str, discover: bool = True) -> tuple[str, str]:
         status, kind, data = self.download(url)
+        if status in (401, 403):
+            raise Blocked(f"此来源限制公开访问（HTTP {status}），请改用公开公告栏目。")
         if status != 200:
             raise ValueError(f"来源返回 HTTP {status}。")
         if not any(value in kind.lower() for value in ("text/", "xml", "json")):
@@ -161,6 +167,10 @@ class SiteProbe:
             text = "\n".join(entries[:100]) or "订阅源当前没有条目。"
             return text, self.hints[origin]
         parser = BeautifulSoup(data, "html.parser")
+        if parser.title:
+            title = parser.title.get_text(" ", strip=True)
+            if title.startswith("统一身份认证") or LOGIN_TITLE.match(title):
+                raise Blocked("此来源需要登录，请改用公开公告栏目。")
         if discover:
             for link in parser.select('link[rel~="alternate"][href]'):
                 if link.get("type", "").lower() not in ("application/rss+xml", "application/atom+xml"):
@@ -178,10 +188,11 @@ class SiteProbe:
         content = parser.select_one("main, article, [role=main]") or parser
         # Include link destinations so list changes with identical titles remain detectable.
         links = [
-            f"{anchor.get_text(' ', strip=True)} {anchor['href']}"
+            f"{str(anchor.get('title') or anchor.get_text(' ', strip=True)).strip()} {anchor['href']}"
             for anchor in content.select("a[href]")[:100]
         ]
         text = " ".join(content.stripped_strings) + "\n" + "\n".join(links)
+        text = re.sub(r"[（(]\s*点击[：:]\s*\d+\s*[）)]", "", text)
         text = text.strip()
         if not text:
             raise ValueError("没有提取到正文。")

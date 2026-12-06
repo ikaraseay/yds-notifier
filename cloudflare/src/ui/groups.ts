@@ -1,6 +1,7 @@
 import YDS_SKILL from "../../../skills/yds/skill.json";
 import type { Preference, Taxonomy } from "../groups/types";
 import { allNotices, taxonomyPending } from "../skills/classification";
+import { monitorSources } from "../skills/catalog";
 import { parseConfig } from "../groups/repository";
 import type { GroupRow, Skill, Source } from "../groups/types";
 import { esc } from "../platform/security";
@@ -79,6 +80,7 @@ function preferenceFields(taxonomy: Taxonomy | undefined, preference: Preference
 
 function editGroup(email: string, row: GroupRow, runnerReady: boolean, runnerLastSeen: number): string {
   const draft = parseConfig(row.draft);
+  const sources = monitorSources(draft);
   const skill = row.skill ? JSON.parse(row.skill) as Skill : null;
   const revision = `<input type="hidden" name="revision" value="${row.revision}">`;
   const form = (action: string, label: string, fields = "") => groupForm(action, row.id, label, revision + fields);
@@ -97,7 +99,8 @@ function editGroup(email: string, row: GroupRow, runnerReady: boolean, runnerLas
         <div class="source-list">${draft.sources.map((source, index) => {
           const sourceIndex = `<input type="hidden" name="index" value="${index}">`;
           const failed = source.status === "blocked" || source.status === "error";
-          return `<article class="source-item" id="source-${index}"><div class="source-top"><a class="source-url" href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.url)}<span class="sr-only">（新窗口打开）</span></a>${sourceStatus(source)}</div>
+          return `<article class="source-item" id="source-${index}"><div class="source-top"><a class="source-url" href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(sources[index].name)}<span class="sr-only">（新窗口打开）</span></a>${sourceStatus(source)}</div>
+            ${sources[index].name !== source.url ? `<p class="sub source-url">${esc(source.url)}</p>` : ""}
             <p class="${failed ? "source-error" : "sub"}">${esc(source.detail || "等待后台试抓。")}</p>
             ${source.checked ? `<small>最近检查：${esc(new Date(source.checked).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }))}（北京时间）</small>` : ""}
             <div class="source-tools">${runnerReady ? form("probe", "重新试抓", sourceIndex) : ""}<details class="source-editor"><summary>查看监控规则和样本</summary><div class="source-editor-body">

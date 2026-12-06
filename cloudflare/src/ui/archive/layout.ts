@@ -26,6 +26,7 @@ ${siteFooter()}
     headers: {
       'Content-Type': 'text/html;charset=utf-8',
       ...securityHeaders(),
+      ...(personal ? { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' } : {}),
       'Content-Security-Policy': csp(nonce, false),
     },
   });

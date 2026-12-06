@@ -20,19 +20,11 @@ from typing import List, Optional, Sequence
 from urllib.parse import quote, urlparse
 
 from .models import Notice
-from .personas import AUDIENCE_NAMES, AUDIENCES, primary_audience
+from .personas import AUDIENCE_NAMES
 
 log = logging.getLogger("yds")
 
 CATEGORY_ORDER = ("报名参赛", "评审与名单", "决赛与收官", "赛事动态", "其他通知")
-
-# 人员视角分区的主题色（标题直接用角色名，不再加「你需要做什么」这类后缀）
-AUDIENCE_COLORS = {
-    "student": "#FF6B6B",
-    "advisor": "#4D96FF",
-    "admin": "#2E2A33",
-    "organizer": "#7B9EF8",
-}
 
 # 每个分组配主题色（柔和马卡龙色系），不用 emoji，靠色块与文字区分
 # 孟菲斯色板：珊瑚/蓝/黄三色区分分类，奶油纸底色
@@ -69,15 +61,25 @@ def build_subject(notices: Sequence[Notice], prefix: str) -> str:
     return f"{prefix} {len(notices)} 条更新 · {first.title}"[:120]
 
 
-def build_text(notices: Sequence[Notice], site: str = "", unsubscribe_url: str = "") -> str:
+def _audience_labels(notice: Notice, roles: Sequence[str]) -> list[str]:
+    return list(dict.fromkeys(
+        AUDIENCE_NAMES.get(role, role) for role in notice.audiences if not roles or role in roles
+    ))
+
+
+def build_text(
+    notices: Sequence[Notice], site: str = "", unsubscribe_url: str = "", *,
+    audiences: Sequence[str] = (),
+) -> str:
     lines = [f"MeoNotifier · 共 {len(notices)} 条\n"]
     for i, n in enumerate(notices, 1):
         flag = "【更新】" if n.change_kind == "changed" else ""
         urgent = "【重要】" if n.ai_urgency == "critical" else ""
         lines.append(f"[{i}] {urgent}{flag}{n.title}")
         lines.append(f"    {n.date_text}｜{n.category}｜{n.stage}｜{n.contest}｜{n.source}")
-        if n.audiences:
-            lines.append(f"    面向：{' / '.join(AUDIENCE_NAMES.get(a, a) for a in n.audiences)}")
+        roles = _audience_labels(n, audiences)
+        if roles:
+            lines.append(f"    面向：{' / '.join(roles)}")
         if n.action:
             lines.append(f"    {n.action}")
         if n.ai_summary or n.summary:
@@ -119,62 +121,17 @@ def _safe_url(v: str) -> str:
     return v
 
 
-def _persona_block(notices: Sequence[Notice], roles: Sequence[str] = ()) -> str:
-    """邮件顶部按角色分组的摘要，只包含收件人自己订阅的角色。
-
-    `roles` 为空表示「不限制」（站长邮箱或偏好字段缺失），此时才展示全部角色。
-    同一条通知允许同时出现在它适用的多个角色下：读者只关心自己那一栏，
-    重复比遗漏好（曾改为「只归首个命中角色」，结果几乎全部通知都含 student，
-    四个角色被折叠成一个，勾选全部视角的用户反而只看到「参赛学生」）。
-    """
-    order = [a for a in AUDIENCES if not roles or a in roles]
-    buckets: dict = {a: [] for a in order}
-    for n in notices:
-        hits = set(n.audiences or [])
-        for aud in order:
-            if aud in hits:
-                buckets[aud].append(n)
-    rows = []
-    for aud in order:
-        items = buckets[aud]
-        if not items:
-            continue
-        # 有明确动作的排前面，动态类垫底
-        items.sort(key=lambda n: (0 if n.action else 1, -n.weight))
-        color = AUDIENCE_COLORS.get(aud, "#7B9EF8")
-        lines = []
-        for n in items[:3]:
-            action = f'<span style="color:#8a90a2;"> — {_esc(n.action)}</span>' if n.action else ""
-            lines.append(
-                f'<div style="margin:7px 0 0;font-size:12px;line-height:19px;color:#2b2f3d;">'
-                f'<span style="display:inline-block;padding:1px 6px;background:#FFD93D;'
-                f'border:1px solid #2E2A33;border-radius:4px;font-size:10px;font-weight:700;'
-                f'margin-right:6px;">{_esc(n.stage)}</span>'
-                f'<a href="{_esc(_safe_url(n.url))}" style="color:#2b2f3d;text-decoration:none;">'
-                f'{_esc(n.title)}</a>{action}</div>'
-            )
-        rows.append(
-            f'<tr><td style="padding:10px 0 0;">'
-            f'<div style="font-size:13px;font-weight:700;color:{color};">'
-            f'<span style="display:inline-block;width:9px;height:9px;border-radius:2px;'
-            f'background:{color};margin-right:7px;vertical-align:middle;"></span>'
-            f'{_esc(AUDIENCE_NAMES.get(aud, aud))}'
-            f'<span style="color:#b8bccb;font-weight:400;">&nbsp;{len(items)}</span></div>'
-            f'{"".join(lines)}</td></tr>'
-        )
-    if not rows:
+def _audience_badges(notice: Notice, roles: Sequence[str]) -> str:
+    labels = _audience_labels(notice, roles)
+    if not labels:
         return ""
-    return f"""
-    <tr><td style="padding:14px 0 0;">
-      <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
-             style="background:#ffffff;border:3px solid #2E2A33;border-radius:8px;">
-        <tr><td style="padding:14px 18px 18px;">
-          <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
-            {''.join(rows)}
-          </table>
-        </td></tr>
-      </table>
-    </td></tr>"""
+    badges = " ".join(
+        f'<span style="display:inline-block;white-space:nowrap;padding:1px 7px;'
+        f'margin:2px 4px 2px 0;background:#EEF3FF;color:#2E2A33;border:1px solid #7892BC;'
+        f'border-radius:4px;font-size:11px;font-weight:700;">{_esc(label)}</span>'
+        for label in labels
+    )
+    return f'<div style="margin-top:4px;font-size:11px;color:#5a6072;">面向： {badges}</div>'
 
 
 def _contest_groups(notices: Sequence[Notice]) -> List[tuple[str, List[Notice]]]:
@@ -307,6 +264,7 @@ def _contest_sections(
 def _notice_card(n: Notice, compact: bool = False, only_audiences: Sequence[str] = ()) -> str:
     color, soft = CATEGORY_STYLE.get(n.category, ("#7B9EF8", "#EEF3FF"))
     is_soft = any(k in n.title for k in SOFT_BADGE)
+    audience_badges = _audience_badges(n, only_audiences)
 
     if n.change_kind == "changed":
         badge = (
@@ -341,6 +299,7 @@ def _notice_card(n: Notice, compact: bool = False, only_audiences: Sequence[str]
                  background:{color};margin-right:7px;vertical-align:middle;"></span>
           <a href="{_esc(_safe_url(n.url))}" style="color:#2b2f3d;text-decoration:none;">{_esc(n.title)}</a>
           <span style="color:#b8bccb;">&nbsp;{_esc(n.date_text)}</span>
+          {audience_badges}
         </td></tr>
       </table>
     </td></tr>"""
@@ -382,19 +341,12 @@ def _notice_card(n: Notice, compact: bool = False, only_audiences: Sequence[str]
         )
         event_block = f'<tr><td style="padding:10px 18px 0;">{rows}</td></tr>'
 
-    meta_bits = []
-    if n.contest:
-        meta_bits.append(n.contest)
-    # 只列收件人自己勾选的角色，不把他没收的视角摊在眼前
-    shown_auds = [a for a in n.audiences if not only_audiences or a in only_audiences]
-    if shown_auds:
-        meta_bits.append("面向：" + " / ".join(AUDIENCE_NAMES.get(a, a) for a in shown_auds))
     meta_block = (
         f'<tr><td style="padding:8px 18px 0;font-size:11px;color:#8a90a2;line-height:17px;">'
         f'<span style="display:inline-block;padding:1px 7px;background:#EEF3FF;'
         f'border:1px solid #2E2A33;border-radius:4px;font-weight:700;margin-right:6px;">'
-        f'{_esc(n.stage)}</span>{_esc(" · ".join(meta_bits))}</td></tr>'
-        if meta_bits else ""
+        f'{_esc(n.stage)}</span>{_esc(n.contest)}{audience_badges}</td></tr>'
+        if n.contest or audience_badges else ""
     )
     action_block = (
         f'<tr><td style="padding:10px 18px 0;">'
@@ -558,8 +510,6 @@ def build_html(
       </td></tr>
     </table>
   </td></tr>
-
-  {'' if persona else _persona_block(notices, audiences)}
 
   {overview}
 

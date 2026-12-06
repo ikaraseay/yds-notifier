@@ -12,7 +12,7 @@
 
 import { getUser, type Prefs, type User } from '../accounts/auth';
 import { getConfig, type Env } from '../platform/env';
-import { scheduleEntries } from './schedule';
+import { isDay, scheduleEntries } from './schedule';
 import {
   AI_CATEGORIES,
   AUDIENCE_LABELS,
@@ -30,7 +30,7 @@ import { cacheControl, esc, safeEqual, securityHeaders, signEmailToken, verifyEm
 import { renderArchive, renderArchiveError } from '../ui/archive';
 import { jsonResp } from '../platform/http';
 import { page } from '../ui/layout';
-import { personalHistory } from '../skills/history';
+import { accessibleGroup, personalHistory, recordedNotice } from '../skills/history';
 import { matches, ydsPreference } from '../skills/classification';
 
 /* ---------------------------- 通用清洗 ---------------------------- */
@@ -68,14 +68,14 @@ function asNum(v: unknown, max = 1): number {
  * AI 事件白名单。date 必须是严格 YYYY-MM-DD，否则整条丢弃 ——
  * 避免模型输出被直接拼进 DTSTART 而让日历退回发布日期。
  */
-function normalizeEvents(raw: unknown): AiEvent[] {
+export function normalizeEvents(raw: unknown): AiEvent[] {
   if (!Array.isArray(raw)) return [];
   const out: AiEvent[] = [];
   for (const item of raw.slice(0, 4)) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
     const o = item as Record<string, unknown>;
     const day = asStr(o.date).trim();
-    if (!validDate(day)) continue;
+    if (!isDay(day)) continue;
     const kind = asStr(o.kind).trim();
     out.push({
       date: day,
@@ -344,15 +344,17 @@ interface CalendarIdentity {
   prefs: Prefs;
 }
 
-async function calendarIdentity(env: Env, url: URL): Promise<CalendarIdentity | null> {
+export async function calendarIdentity(env: Env, url: URL, skill = ''): Promise<CalendarIdentity | null> {
   const email = (url.searchParams.get('email') || '').trim().toLowerCase();
   const token = (url.searchParams.get('token') || '').trim();
   if (!email || !/^\d{1,13}\.[0-9a-f]{32}$/.test(token)) return null;
   const user = await getUser(env.SUBS, email);
   if (!user || user.status === 'pending') return null;
-  if (await verifyEmailToken(env, email, token, `cal:${user.createdAt}`, CAL_TTL_DAYS)) {
+  const purpose = skill ? `cal:${user.createdAt}:skill:${skill}` : `cal:${user.createdAt}`;
+  if (await verifyEmailToken(env, email, token, purpose, CAL_TTL_DAYS)) {
     return { email, prefs: user.prefs };
   }
+  if (skill) return null;
   const issuedAt = (Number(token.split('.')[0]) - CAL_TTL_DAYS * 86400) * 1000;
   if (!(issuedAt > Date.parse(user.createdAt))) return null;
   return await verifyEmailToken(env, email, token, 'cal', CAL_TTL_DAYS)
@@ -378,13 +380,14 @@ function applyPrefs<T extends { contest?: string; audiences?: string[] }>(
 
 
 /** 控制台展示的个人日历地址（签名绑定邮箱，只读）。 */
-export async function personalCalendarUrl(env: Env, { email, createdAt }: User): Promise<string> {
+export async function personalCalendarUrl(env: Env, { email, createdAt }: User, skill = ''): Promise<string> {
   const base = getConfig(env).baseUrl;
   if (!base || !email) return "";
-  const token = await signEmailToken(env.UNSUB_SECRET, email, `cal:${createdAt}`, CAL_TTL_DAYS);
+  const purpose = skill ? `cal:${createdAt}:skill:${skill}` : `cal:${createdAt}`;
+  const token = await signEmailToken(env.UNSUB_SECRET, email, purpose, CAL_TTL_DAYS);
   // 没有签名密钥就不生成链接：宁可让用户看不到入口，也不发一个无效地址
   if (!token) return "";
-  return `${base}/calendar.ics?email=${encodeURIComponent(email.toLowerCase())}&token=${token}`;
+  return `${base}/calendar.ics?email=${encodeURIComponent(email.toLowerCase())}&token=${token}${skill ? `&skill=${encodeURIComponent(skill)}` : ''}`;
 }
 
 /* ---------------------------- 3. RSS ---------------------------- */
@@ -398,13 +401,22 @@ export async function handleFeed(env: Env): Promise<Response> {
   const headers = cacheableHeaders('application/rss+xml;charset=utf-8');
   try {
     const cfg = getConfig(env);
-    const notices = sorted(await loadNotices(env));
+    return rssResponse(cfg.siteName, cfg.baseUrl, sorted(await loadNotices(env)));
+  } catch {
+    return new Response('<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel></channel></rss>', {
+      status: 500,
+      headers,
+    });
+  }
+}
+
+export function rssResponse(name: string, link: string, notices: Notice[], noStore = false): Response {
     const lines: string[] = [
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<rss version="2.0"><channel>',
-      `<title>${xmlEsc(cfg.siteName)}</title>`,
-      `<link>${xmlEsc(cfg.baseUrl)}</link>`,
-      `<description>${xmlEsc('MeoNotifier · 研电赛通知归档')}</description>`,
+      `<title>${xmlEsc(name)}</title>`,
+      `<link>${xmlEsc(link)}</link>`,
+      `<description>${xmlEsc(`MeoNotifier · ${name}通知归档`)}</description>`,
     ];
     for (const n of notices) {
       const desc = [n.aiSummary || n.summary];
@@ -418,7 +430,7 @@ export async function handleFeed(env: Env): Promise<Response> {
         desc.push(`面向：${(n.audiences || []).map((a) => AUDIENCE_LABELS[a] || a).join(' / ')}`);
       }
       if (n.action) desc.push(`要做什么：${n.action}`);
-      if (n.aiUrgency === 'critical') desc.push('【重要】');
+      if (n.aiUrgency === 'critical' || n.aiUrgency === 'high') desc.push('【重要】');
       if (n.changeKind === 'changed') desc.push('【更新】该通知有更新');
       lines.push('<item>');
       lines.push(`<title>${xmlEsc(n.title)}</title>`);
@@ -431,13 +443,9 @@ export async function handleFeed(env: Env): Promise<Response> {
       lines.push('</item>');
     }
     lines.push('</channel></rss>');
-    return new Response(lines.join('\n'), { headers });
-  } catch {
-    return new Response('<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0"><channel></channel></rss>', {
-      status: 500,
-      headers,
+    return new Response(lines.join('\n'), {
+      headers: cacheableHeaders('application/rss+xml;charset=utf-8', noStore ? { 'Cache-Control': 'no-store' } : {}),
     });
-  }
 }
 
 /* ---------------------------- 4. 日历 ---------------------------- */
@@ -501,7 +509,8 @@ function filterByUrl<T extends { contest?: string; audiences?: string[] }>(items
 
 export async function handleCalendar(req: Request, env: Env): Promise<Response> {
   const url = new URL(req.url);
-  const ident = await calendarIdentity(env, url);
+  const scopedSkill = url.searchParams.get('skill') || '';
+  const ident = await calendarIdentity(env, url, scopedSkill);
   if (!ident) {
     // 公共日历已下线：只有控制台 / 邮件签发的个人链接可用
     return new Response(
@@ -526,32 +535,32 @@ export async function handleCalendar(req: Request, env: Env): Promise<Response> 
     const cfg = getConfig(env);
     const prefs = ident.prefs;
     const preference = ydsPreference(prefs);
-    const notices = applyPrefs(filterByUrl(await loadNotices(env), url), prefs)
+    const includeYds = !scopedSkill || scopedSkill === 'yds';
+    const access = !includeYds && env.GROUPS ? await accessibleGroup(env.GROUPS, scopedSkill, ident.email) : null;
+    if (!includeYds && !access) return new Response('未找到可订阅的通知组。\n', { status: 404, headers });
+    const notices = includeYds ? applyPrefs(filterByUrl(await loadNotices(env), url), prefs)
       .filter(notice => matches({ url: notice.url, summary: notice.summary, roles: notice.audiences?.length ? notice.audiences : AUDIENCES,
-        types: [notice.category] }, preference));
+        types: [notice.category] }, preference)) : [];
     const scopedContest = (url.searchParams.get('contest') || '').trim();
     const scopedAudience = (url.searchParams.get('audience') || '').trim();
-    if (env.GROUPS && !scopedContest && !scopedAudience) {
-      for (const record of await personalHistory(env.GROUPS, ident.email)) {
-        if (!record.eventDate) continue;
-        notices.push({ uid: `skill-${record.id}`, title: record.summary, url: record.url, summary: record.summary,
-          source: record.name, category: record.types?.join("、") || "网站更新", deadline: "",
-          date: record.eventDate });
+    if (env.GROUPS && scopedSkill !== 'yds' && !scopedContest && !scopedAudience) {
+      for (const record of await personalHistory(env.GROUPS, ident.email, scopedSkill)) {
+        if (record.eventDate || record.aiEvents?.length) notices.push(recordedNotice(record));
       }
     }
     // 订阅者关注的赛事：没有显式 contest 参数时按个人偏好收敛赛程
     const myContests = (prefs?.contests || []).filter(Boolean);
     // 赛程是赛事级数据，没有角色属性：只按赛事过滤，避免角色链接把赛程全丢掉
-    const schedule = (await loadSchedule(env)).filter((s) => {
+    const schedule = (includeYds ? await loadSchedule(env) : []).filter((s) => {
       if (scopedContest) return s.contest === scopedContest;
       return !myContests.length || myContests.includes(s.contest);
     });
     const roleTag = AUDIENCES.filter((a) => prefs.audiences?.[a as keyof typeof prefs.audiences])
       .map((a) => AUDIENCE_LABELS[a] || a)
       .join('/');
-    const calName = `${cfg.siteName}日历${scopedContest ? ` · ${scopedContest}` : ''}${
+    const calName = `${access?.config.name || cfg.siteName}日历${scopedContest ? ` · ${scopedContest}` : ''}${
       scopedAudience ? ` · ${AUDIENCE_LABELS[scopedAudience] || scopedAudience}` : ''
-    }${roleTag ? ` · ${roleTag}` : ''}`;
+    }${includeYds && roleTag ? ` · ${roleTag}` : ''}`;
     const stamp = utcStamp(new Date());
     const host = hostOf(cfg.baseUrl);
     const seenUid = new Set<string>();

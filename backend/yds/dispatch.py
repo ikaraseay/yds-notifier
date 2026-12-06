@@ -64,9 +64,8 @@ def _send_one(
         build_unsubscribe_url(settings.unsub_url, settings.unsub_secret, rcpt.email)
         if unsub_ready else ""
     )
-    # 只订阅单一角色时发该角色专版（按赛事分组 + 赛事日历链接）；
-    # 订阅多个角色时发综合版，邮件内仍按角色分区。
-    auds = rcpt.audiences or frozenset()
+    # 单一角色按赛事分组，多角色按栏目分组并在卡片上显示角色。
+    auds = sorted(rcpt.audiences or ())
     persona = primary_audience(auds) if len(auds) == 1 else ""
     if persona:
         # 角色版邮件在主题上直接标出来，收件人一眼知道这是哪一版
@@ -89,9 +88,9 @@ def _send_one(
         persona=persona,
         calendar_url=personal_cal,
         archive_url=f"{base}/archive" if base else "",
-        audiences=sorted(auds),
+        audiences=auds,
     )
-    text_body = build_text(mine, site=settings.site_name, unsubscribe_url=unsub_for)
+    text_body = build_text(mine, site=settings.site_name, unsubscribe_url=unsub_for, audiences=auds)
     sender.send(
         [rcpt.email], subject, text_body, html_body,
         build_list_unsubscribe_headers(unsub_for),

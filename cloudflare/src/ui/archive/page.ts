@@ -5,12 +5,14 @@
  * 样式在 styles.css。这样改视觉不需要碰 handler，改抓取也不需要碰 HTML。
  */
 
-import type { ContestSchedule, Notice } from '../../notices/types';
+import { AUDIENCE_LABELS, type ContestSchedule, type Notice } from '../../notices/types';
 import { ISSUES_URL } from '../../platform/static';
+import { esc } from '../../platform/security';
+import { YDS_SOURCES, type MonitorSource } from '../../skills/catalog';
 import { buildCalendarEvents, renderCalendar } from './calendar';
-import { archiveHref, archiveLink, filterLinks, toggle } from './common';
+import { archiveHref, archiveLink, filterLinks, renderMonitorSources, toggle } from './common';
 import { archivePage } from './layout';
-import { contestCard, renderList, sortByDateDesc } from './list';
+import { contestCard, renderList, type NoticeCard } from './list';
 
 export interface ArchiveData {
   notices: Notice[];
@@ -19,37 +21,29 @@ export interface ArchiveData {
   url: URL;
 }
 
-interface FilterState {
-  contest: string;
-  category: string;
-  audience: string;
-  important: boolean;
-  view: 'list' | 'cal';
+type Dimension = {
+  param: string;
+  label: string;
+  all: string;
+  values: (card: NoticeCard) => string[];
+  options?: ReadonlyMap<string, string>;
+};
+
+interface NoticeArchive {
+  name: string;
+  cards: NoticeCard[];
+  url: URL;
+  settings: string;
+  sources: MonitorSource[];
+  taxonomy?: { roles: string[]; types: string[] };
+  schedule?: ContestSchedule[];
+  generatedAt?: string;
+  publicArchive?: boolean;
+  rss?: string;
+  calendar?: string;
 }
 
-function readFilter(url: URL): FilterState {
-  const get = (k: string): string => (url.searchParams.get(k) || '').trim();
-  return {
-    contest: get('contest'),
-    category: get('category'),
-    audience: get('audience'),
-    important: get('important') === '1',
-    view: get('view') === 'cal' ? 'cal' : 'list',
-  };
-}
-
-function applyFilter(notices: Notice[], f: FilterState): Notice[] {
-  return notices.filter((n) => {
-    if (f.contest && n.contest !== f.contest) return false;
-    if (f.category && n.category !== f.category) return false;
-    if (f.audience && !(n.audiences || []).includes(f.audience)) return false;
-    if (f.important && n.aiUrgency !== 'critical' && n.aiUrgency !== 'high') return false;
-    return true;
-  });
-}
-
-const uniq = (values: Array<string | undefined>): string[] =>
-  [...new Set(values.filter((v): v is string => Boolean(v)))];
+const optionsFor = (values: string[]) => new Map(values.filter(Boolean).map(value => [value, value]));
 
 function formatStamp(iso: string | undefined): string {
   if (!iso) return '';
@@ -57,91 +51,76 @@ function formatStamp(iso: string | undefined): string {
   return Number.isNaN(d.getTime()) ? '' : `${d.toISOString().slice(0, 10)} ${d.toISOString().slice(11, 16)}`;
 }
 
-/** 页头：标题 + 说明 + 快捷入口。 */
-function renderHeader(hasFilter: boolean): string {
-  return `<header class="header">
-    <h1>研电赛<span class="hl">通知</span></h1>
-    <p class="sub">中国研究生创新实践系列大赛 · 官方通知聚合</p>
-    <nav class="nav" aria-label="归档导航">
-      <a href="/skills">通知工作台</a><a href="/skills/yds">个人日历设置</a><a href="/feed.xml">RSS 订阅</a>${
-        hasFilter ? '<a href="/archive">清除筛选</a>' : ''
-      }
-    </nav>
-  </header>`;
-}
-
-/** 筛选区：赛事 chip（可滚动）+ 分类 chip + 两个开关。 */
-function renderFilters(url: URL, f: FilterState, contests: string[], categories: string[]): string {
-  const toggles = [
-    toggle('只看重要', archiveHref(url, { important: f.important ? '' : '1' }), f.important),
-    toggle('参赛者视角', archiveHref(url, { audience: f.audience === 'student' ? '' : 'student' }),
-      f.audience === 'student'),
-  ].join('');
-
-  return `<div class="fsec">
-    ${filterLinks(url, 'contest', '赛事筛选', '全部赛事', f.contest, new Map(contests.map(value => [value, value])), true)}
-    <div class="fgap">${filterLinks(url, 'category', '通知分类', '全部分类', f.category, new Map(categories.map(value => [value, value])))}</div>
-    <div class="fr fgap">${toggles}</div>
-  </div>`;
-}
-
-function renderTabs(url: URL, view: 'list' | 'cal'): string {
-  return `<div class="vtabs">
-    <a class="vt${view === 'list' ? ' act' : ''}" href="${archiveLink(url, { view: '' })}">通知列表</a>
-    <a class="vt${view === 'cal' ? ' act' : ''}" href="${archiveLink(url, { view: 'cal' })}">日历视图</a>
-  </div>`;
-}
-
-/** 归档页主入口。 */
 export function renderArchive({ notices, schedule, generatedAt, url }: ArchiveData): Response {
-  const f = readFilter(url);
-  const all = sortByDateDesc(notices);
-  const filtered = applyFilter(all, f);
-  const contests = uniq(all.map((n) => n.contest));
-  const categories = uniq(all.map((n) => n.category));
-  const hasFilter = Boolean(f.contest || f.category || f.audience || f.important);
+  const cards = notices.map(contestCard);
+  return renderNoticeArchive({ name: '研电赛', cards, schedule, generatedAt, url, sources: YDS_SOURCES,
+    settings: '/skills/yds', publicArchive: true, rss: '/feed.xml', calendar: '/' });
+}
 
+export function renderNoticeArchive({ name, cards, url, settings, sources, taxonomy, schedule, generatedAt,
+  publicArchive = false, rss, calendar }: NoticeArchive): Response {
+  const all = [...cards].sort((left, right) => right.date.localeCompare(left.date));
+  const contests = optionsFor(all.map(card => card.contest || ''));
+  const dimensions: Dimension[] = [
+    ...(schedule ? [{ param: 'contest', label: '赛事筛选', all: '全部赛事', values: (card: NoticeCard) => card.contest ? [card.contest] : [],
+      options: optionsFor([...contests.keys(), ...schedule.map(item => item.contest)]) }] : []),
+    { param: publicArchive ? 'category' : 'type', label: publicArchive ? '通知分类' : '通知类型', all: '全部类型', values: card => card.types ?? [],
+      options: optionsFor([...(taxonomy?.types ?? []), ...all.flatMap(card => card.types ?? [])]) },
+    { param: publicArchive ? 'audience' : 'role', label: '适用人员', all: '全部人员', values: card => (publicArchive ? card.audiences : card.roles) ?? [],
+      options: publicArchive ? new Map(Object.entries(AUDIENCE_LABELS))
+        : optionsFor([...(taxonomy?.roles ?? []), ...all.flatMap(card => card.roles ?? [])]) },
+    { param: 'source', label: '通知来源', all: '全部来源', values: card => [card.sourceUrl || card.source || ''],
+      options: new Map(all.filter(card => card.source).map(card => [card.sourceUrl || card.source!, card.source!])) },
+  ];
+  const groups = dimensions.map(dimension => ({
+    ...dimension, active: (url.searchParams.get(dimension.param) || '').trim(),
+  }));
+  const important = url.searchParams.get('important') === '1';
+  const calendarView = url.searchParams.get('view') === 'cal';
+  const hasFilter = important || groups.some(group => group.active);
+  const shown = all.filter(card => (!important || card.aiUrgency === 'high' || card.aiUrgency === 'critical')
+    && groups.every(group => !group.active || group.values(card).includes(group.active)));
+  const contest = groups.find(group => group.param === 'contest')?.active;
+  const official = (schedule ?? []).filter(item => !contest || item.contest === contest);
   const stamp = formatStamp(generatedAt);
-  const stats = `共 <strong>${all.length}</strong> 条通知 · <strong>${contests.length}</strong> 项赛事`
-    + (hasFilter ? ` · 筛选出 <strong>${filtered.length}</strong> 条` : '')
-    + (stamp ? ` · 最近更新 <strong>${stamp}</strong>` : '');
+  const heading = publicArchive ? '通知' : '通知记录';
+  const filters = groups.filter(group => group.options?.size || group.active).map(group =>
+    filterLinks(url, group.param, group.label, group.all, group.active, group.options ?? new Map(), group.param === 'contest'));
 
-  const main = f.view === 'cal'
-    ? renderCalendar(buildCalendarEvents(filtered, schedule), url.searchParams.get('m') || '', url)
-    : renderList(filtered.map(contestCard), hasFilter);
-
-  const body = `<div class="container">
-  ${renderHeader(hasFilter)}
-
-  <div class="stats">${stats}</div>
-
-  ${renderTabs(url, f.view)}
-
-  ${renderFilters(url, f, contests, categories)}
-
-  ${main}
-
-  <div class="ebar">
-    <a class="ebtn" href="/">个人日历（登录后复制）</a>
-    <a class="ebtn" href="/feed.xml">订阅 RSS</a>
-  </div>
-
-  <div class="srcbar">
-    <div>数据来自 <a href="https://cpipc.acge.org.cn" target="_blank" rel="noopener noreferrer">研创网</a>
-      <span class="sep">·</span>
-      <a href="https://www.cie.org.cn" target="_blank" rel="noopener noreferrer">中国电子学会</a>
-      <span class="sep">·</span> 共 ${all.length} 条，覆盖 ${contests.length} 项主题赛事
-    </div>
-    <div>日历为每个订阅者单独生成，登录控制台即可复制自己的地址。</div>
-  </div>
-
-  <footer class="footer">
-    标题错漏、赛事缺失，或者想加一个赛事？
-    <a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">反馈给我们</a>
-  </footer>
-</div>`;
-
-  return archivePage({ title: '通知归档 · 研电赛', body });
+  return archivePage({
+    title: `${name} · ${publicArchive ? '通知归档' : heading}`,
+    personal: !publicArchive,
+    body: `<main class="container${publicArchive ? '' : ' notice-history'}">
+      <header class="header">
+        <h1>${esc(name)}${publicArchive ? '' : ' '}<span class="hl">${heading}</span></h1>
+        ${publicArchive ? '<p class="sub">中国研究生创新实践系列大赛 · 官方通知聚合</p>' : ''}
+        <nav class="nav" aria-label="归档导航">
+          <a href="/skills">通知工作台</a><a href="${esc(settings)}">${publicArchive ? '通知与日历设置' : '返回设置'}</a>
+          ${sources.length ? '<a href="#monitor-sources">监控来源</a>' : ''}
+          ${hasFilter ? `<a href="${esc(url.pathname)}">清除筛选</a>` : ''}
+        </nav>
+      </header>
+      <p class="stats">共 <strong>${all.length}</strong> 条通知${contests.size ? ` · <strong>${contests.size}</strong> 项赛事` : ''}${hasFilter ? ` · 筛选出 <strong>${shown.length}</strong> 条` : ''}${stamp ? ` · 最近更新 <strong>${stamp}</strong>` : ''}</p>
+      <nav class="vtabs" aria-label="通知视图">
+        <a class="vt${calendarView ? '' : ' act'}" href="${archiveLink(url, { view: '', m: '' })}"${calendarView ? '' : ' aria-current="page"'}>通知列表</a>
+        <a class="vt${calendarView ? ' act' : ''}" href="${archiveLink(url, { view: 'cal' })}"${calendarView ? ' aria-current="page"' : ''}>日历视图</a>
+      </nav>
+      <div class="fsec">${filters.join('')}
+        <div class="fr fgap">${toggle('只看重要', archiveHref(url, { important: important ? '' : '1' }), important)}
+          ${publicArchive ? toggle('参赛者视角', archiveHref(url, { audience: url.searchParams.get('audience') === 'student' ? '' : 'student' }), url.searchParams.get('audience') === 'student') : ''}
+        </div>
+      </div>
+      ${calendarView
+        ? renderCalendar(buildCalendarEvents(shown, official), url.searchParams.get('m') || '', url, Boolean(schedule))
+        : renderList(shown, hasFilter, publicArchive ? undefined : '当前接收范围内还没有通知。')}
+      ${calendar || rss ? `<div class="ebar">
+        ${calendar ? `<a class="ebtn" href="${esc(calendar)}">${publicArchive ? '个人日历（登录后复制）' : '打开个人日历订阅地址'}</a>` : ''}
+        ${rss ? `<a class="ebtn" href="${esc(rss)}">订阅 RSS</a>` : ''}
+      </div>` : ''}
+      ${renderMonitorSources(sources)}
+      ${publicArchive ? `<footer class="footer"><a href="${ISSUES_URL}" target="_blank" rel="noopener noreferrer">反馈归档问题</a></footer>` : ''}
+    </main>`,
+  });
 }
 
 /** 读 KV 或解析失败时的兜底页。 */

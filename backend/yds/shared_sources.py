@@ -8,7 +8,7 @@ from datetime import datetime, timezone, timedelta
 import requests
 
 from ..config import derive_internal_base, settings
-from .models import VALID_CATEGORIES, Notice
+from .models import VALID_CATEGORIES, Attachment, Notice
 from .personas import AUDIENCES
 
 
@@ -32,17 +32,19 @@ def shared_notices():
             change = json.loads(record["payload"])
             types = [label for label in change.get("types") or [] if label in VALID_CATEGORIES]
             roles = [role for role in change.get("roles") or [] if role in AUDIENCES]
-            events = []
+            events = change.get("aiEvents") or []
             event_date = change.get("eventDate")
-            if isinstance(event_date, str) and len(event_date) == 10:
+            if not events and isinstance(event_date, str) and len(event_date) == 10:
                 events = [{"date": event_date, "evidence": "共享来源原文中的日期",
                             "label": "原文日期", "kind": "event", "location": "", "confidence": 1.0}]
             notice = Notice(
                 source="研电赛共享来源", source_key="yds_shared", uid="yds_shared:" + record["id"],
-                url=change["url"], title=change["summary"][:120], summary=change["summary"],
+                url=change.get("detailUrl") or change["url"], title=change.get("title") or change["summary"][:120],
+                summary=change["summary"], action=change.get("action") or "",
+                attachments=[Attachment(file["name"], file["url"]) for file in change.get("attachments", [])],
                 published=datetime.fromtimestamp(record["recorded"] / 1000, timezone(timedelta(hours=8))).date(),
                 audiences=roles, ai_category=types[0] if types else "",
-                ai_events=events, ai_version="shared",
+                ai_events=events, ai_urgency=change.get("aiUrgency") or "", ai_version="shared",
             )
             # 共享网址与赛事无关：清掉标题推断出的赛事，并保留来源给出的角色。
             notice.contest = ""
