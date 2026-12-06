@@ -1,0 +1,25 @@
+name: 探针调试
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 拉取三个网址
+        run: |
+          for u in \
+            "https://www.guet.edu.cn/gdkyc/626/list.htm" \
+            "https://www.guet.edu.cn/gra/_t14/540/list.htm" \
+            "https://www.guet.edu.cn/nyy/"; do
+            echo "== $u"
+            curl -s -o /dev/null -w "curl默认UA=%{http_code}\n" --max-time 15 "$u" || true
+            curl -s -o /dev/null -w "仅UA=%{http_code}\n" --max-time 15 -H 'Accept:' -H 'Accept-Encoding: identity' -A "MeoNotifier" "$u" || true
+            curl -s -o /dev/null -w "浏览器UA=%{http_code}\n" --max-time 15 \
+              -A "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36" "$u" || true
+            echo "出口IP: $(curl -s --max-time 10 https://api.ipify.org || echo 未知)"
+          done
