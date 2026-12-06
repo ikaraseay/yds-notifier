@@ -13,23 +13,36 @@ jobs:
       - name: 拉取三个网址
         run: |
           python3 - <<'PY'
-          import socket, ssl, http.client
-          for url in ("https://www.guet.edu.cn/gdkyc/626/list.htm",
-                      "https://www.guet.edu.cn/gra/_t14/540/list.htm",
-                      "https://www.guet.edu.cn/nyy/"):
-              host = url.split("//", 1)[1].split("/", 1)[0]
-              addrs = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-              print("==", url, "解析到", [a[4][0] for a in addrs])
-              for a in addrs:
-                  try:
-                      sock = socket.create_connection(a[4][:2], timeout=8)
-                      sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
-                      conn = http.client.HTTPConnection(host, 443, timeout=8)
-                      conn.sock = sock
-                      conn.request("GET", url.split(host, 1)[1], headers={"User-Agent": "MeoNotifier", "Accept-Encoding": "identity"})
-                      r = conn.getresponse()
-                      print("   ", a[4][0], "->", r.status, r.getheader("Content-Type"))
-                      r.read(200)
-                  except Exception as e:
-                      print("   ", a[4][0], "-> ERR", type(e).__name__, e)
+          import socket, ssl, http.client, time
+          HOST = "www.guet.edu.cn"
+          PATHS = ["/gdkyc/626/list.htm", "/gra/_t14/540/list.htm", "/nyy/"]
+
+          def fetch(path, cookie=None):
+              sock = socket.create_connection(("202.103.243.105", 443), timeout=8)
+              sock = ssl.create_default_context().wrap_socket(sock, server_hostname=HOST)
+              conn = http.client.HTTPConnection(HOST, 443, timeout=8)
+              conn.sock = sock
+              headers = {"User-Agent": "MeoNotifier", "Accept-Encoding": "identity"}
+              if cookie:
+                  headers["Cookie"] = cookie
+              conn.request("GET", path, headers=headers)
+              r = conn.getresponse()
+              body = r.read(400)
+              print("   ", path, "->", r.status, "| Set-Cookie:", r.getheader("Set-Cookie"), "|", body[:80])
+              return r.status, r.getheader("Set-Cookie")
+
+          print("A. 连续三次（无 Cookie）")
+          cookie = None
+          for p in PATHS:
+              st, sc = fetch(p)
+              cookie = cookie or sc
+
+          print("B. 立即重试，带上首响应 Set-Cookie")
+          for p in PATHS:
+              fetch(p, cookie)
+
+          print("C. 每个请求间隔 6 秒，无 Cookie")
+          for p in PATHS:
+              fetch(p)
+              time.sleep(6)
           PY
