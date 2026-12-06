@@ -10,7 +10,7 @@
 [![运行状态][live-shield]][live-url]
 
 > 自动汇总中国研究生创新实践系列大赛的官方通知，按订阅偏好合并成一封邮件推送。
-> 抓取与发信跑在 GitHub Actions，订阅中心跑在 Cloudflare Workers，日常运行落在各家免费额度内。
+> 订阅中心跑在 Cloudflare Workers。定时任务可迁移至 Cloudflare Cron Triggers 和 Python 容器，需要 Workers Paid。完成切换前由 GitHub Actions 继续调度。配置见 [Cloudflare 定时任务部署指南](docs/Cloudflare定时任务部署指南.md)。
 
 **在线服务**：自定义域名（见 [部署指南](docs/Cloudflare自动部署指南.md)） · **仓库**：[ikaraseay/yds-notifier][repo-url]
 
@@ -46,7 +46,7 @@
 
 赛事通知分散在多个主办方栏目与各赛事独立专区，人工刷新容易错过报名、评审与决赛节点。本项目把这件事自动化：
 
-- **每天两轮，北京时间 10:00 与 20:00**（`cron: "0 2,12 * * *"` UTC）由 GitHub Actions 抓取列表页并与 `seen.json` 的稳定 UID 比对；只有新条目才请求详情页补摘要与附件。上午轮扫全部数据源并负责日报，晚上轮只扫更新活跃的源；
+- **每天两轮，北京时间 10:00 与 20:00**（`cron: "0 2,12 * * *"` UTC）启动 Python 抓取列表页并与 `seen.json` 的稳定 UID 比对。上午轮扫全部数据源并负责日报，晚上轮只扫更新活跃的源。
 - **AI 每 14 天批量判定 19 项赛事本年度赛程是否结束**：进行中的每轮扫，已结束的每 14 天扫一次。判定以「还有没有未来时间节点」为准，结果缓存在 `data/zones.json`；
 - 新条目按「栏目 × 角色 × 赛事」过滤后合并成邮件；发布超过 14 天的条目只进归档、不推送；
 - 订阅者通过 Cloudflare Worker 自助完成登录、偏好调整、查看归档与退订；每封邮件的退订链接按邮箱单独签名，附 RFC 8058 一键退订头；
@@ -76,7 +76,7 @@ Python 端与 Worker 端通过少量契约耦合，共享 `UNSUB_SECRET` 与 `SU
 | 层 | 技术 |
 |---|---|
 | 抓取与发信 | Python 3.11 · requests · BeautifulSoup 4 · PyYAML · python-dotenv · Resend |
-| 定时任务 | GitHub Actions，每天两轮（UTC 02:00 / 12:00 = 北京 10:00 / 20:00） |
+| 定时任务 | GitHub Actions，或切换至 Cloudflare Cron Triggers + Containers。研电赛北京时间 10:00 / 20:00，网站组每 15 分钟 |
 | 订阅中心 | Cloudflare Workers · TypeScript · esbuild · Wrangler |
 | 数据存储 | Cloudflare R2（Python 状态，默认）· Workers KV（账号 / 订阅 / 会话 / 归档）· Durable Objects（限流） |
 | AI | OpenAI 兼容接口（默认 DeepSeek），用于通知分析与赛事状态判定 |
@@ -94,7 +94,7 @@ flowchart LR
     S1["研创网<br/>大赛通知 / 新闻 / 文件 / 研电赛专区"]
     S2["研创网 · 19 个赛事专区"]
     S3["中国电子学会 · 通知公告"]
-    P["Python · GitHub Actions<br/>抓取 / 赛事状态判定 / 去重 / AI 分析 / 渲染<br/>每天 10:00 与 20:00"]
+    P["Python · GitHub Actions 或 Cloudflare Containers<br/>抓取 / 赛事状态判定 / 去重 / AI 分析 / 渲染<br/>每天 10:00 与 20:00"]
     R2[("Cloudflare R2<br/>seen / ai / pending / schedule / reminders / zones")]
     AI["OpenAI 兼容接口<br/>通知分析 + 赛事状态判定"]
     API["GET /api/list<br/>Bearer SUBSCRIBE_API_TOKEN"]
@@ -172,7 +172,7 @@ flowchart LR
 关注赛事、频率（即时 / 日报 / 周报）与暂停到指定日期。改动在页面内暂存，最迟 5 分钟自动保存。
 
 **邮件**：批量通知按栏目分组，HTML + 纯文本双格式，共用一套孟菲斯主题（table + 内联样式，兼容 QQ 邮箱 / 163 / Gmail，不使用 emoji）。
-顶部按订阅者勾选的角色分组，组标题即角色名；只选一个角色时发该角色专版（主题带 `〔参赛学生〕`）。
+每条通知在同一封邮件里只显示一次，卡片上的标签标明与订阅者所选角色相符的人员。只选一个角色时，主题会带对应角色名，例如 `〔参赛学生〕`。
 官网对同一篇文章做更正 / 补充 / 延期时，主题与卡片带「【更新】」标记重推。
 AI 判为 `critical` 的通知走紧急快报立即送达，低价值动态在摘要里折叠。
 
@@ -187,7 +187,7 @@ RSS 与归档页无需登录。个人日历只认签名链接，按该用户的�
 | 项 | 当前行为 |
 |---|---|
 | 检查间隔 | 每天两轮，北京时间 10:00 / 20:00；进行中赛事每轮扫，已结束赛事每 14 天扫一次 |
-| 发送窗口 | 日报 / 周报只在上午那轮发出（`digest_hour` 起 8 小时内），容纳 GitHub 定时任务延迟 |
+| 发送窗口 | 日报 / 周报在北京时间 `digest_hour` 起的 8 小时内发出，默认从 10:00 开始 |
 | 新条目窗口 | 发布超过 14 天的条目只归档、不推送（仍标记已读，历史由 `seen.json` 重建） |
 | 公开内容 | 归档页、RSS 无需登录；个人日历无签名返回 401 |
 | 单次成本 | 稳定状态全天约 29 次列表请求（上午 17 / 晚上 11，含 robots 探测）；已结束赛事每 14 天复扫一次，那天上午多 10 次；无新公告时不抓详情、不调 AI |
@@ -237,7 +237,7 @@ cd ..
 
 ### Server 酱推送
 
-在本地 `.env` 中设置 `SERVERCHAN_SENDKEY`，支持 Turbo 和 Server 酱³。GitHub Actions 定时推送使用同名仓库 Secret。正常运行时，每轮把新通知、更新和日程提醒合成一条推送，包含标题与原文链接。推送失败会写入日志，邮件状态仍按邮件投递结果更新。
+在本地 `.env` 中设置 `SERVERCHAN_SENDKEY`，支持 Turbo 和 Server 酱³。生产环境把该值写入当前调度器的配置：GitHub Actions Secret 或 Cloudflare 调度 Worker 的 `RUNNER_ENV`。每轮把新通知、更新和日程提醒合成一条推送，包含标题与原文链接。推送失败会写入日志，邮件状态仍按邮件投递结果更新。
 
 发送一条测试消息：
 
@@ -319,7 +319,9 @@ GitHub 侧需要 `gh auth login --web --scopes "repo,workflow"`。
 | Cloudflare → Secrets | `UNSUB_SECRET` · `SUBSCRIBE_API_TOKEN` · `RESEND_API_KEY`，可选 `UNSUB_SECRET_PREVIOUS` · `RESEND_WEBHOOK_SECRET` |
 | Cloudflare → Variables | `CUSTOM_DOMAIN` 或 `WORKERS_DEV_URL` · `MAIL_FROM_ADDRESS` · `MAIL_TO`，以及显示名与限流参数 |
 | Cloudflare → Bindings | `SUBS`（KV） · `RATE`（Durable Object） |
-| GitHub → Actions Secrets | 与 Cloudflare 同名同值的密钥、域名、发信配置；`AI_API_KEY`；`CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN`（R2 状态与兜底部署）；可选 `PUBLISH_NOTICES` · `HEARTBEAT_URL` · `ALERT_WEBHOOK_URL` |
+| Cloudflare → 调度 Worker | `RUNNER_ENV`、`CRON_ENABLED`，见 [定时任务配置](docs/Cloudflare定时任务部署指南.md) |
+| GitHub → Actions Secrets | 定时与手动运行所需的密钥、域名、发信和 R2 配置 |
+| GitHub → Actions Variables | `NOTIFIER_SCHEDULER=cloudflare` 时跳过 GitHub 的定时运行。手动入口仍可用 |
 
 `UNSUB_SECRET` 两端相同，`SUBSCRIBE_API_TOKEN` 两端同名同值，`CUSTOM_DOMAIN` 两端同值；
 `UNSUB_URL` / `SUBSCRIBE_API_URL` / `NOTICES_API_URL` 由代码派生，无需填写。
@@ -350,9 +352,9 @@ bash scripts/ops.sh deploy
 
 默认使用 `.env` 已配置的 `D1_GROUPS_ID`，否则按名称查找 `meonotifier-groups`。如果已有数据库使用其他名称，可运行 `bash scripts/ops.sh groups-setup '已有数据库名'`，也可传入 UUID。使用 Workers Builds 自动部署时，将脚本输出的 `D1_GROUPS_ID` 和 `D1_GROUPS_NAME` 填入构建变量，后续构建会生成 `GROUPS` 绑定。
 
-生成独立的随机 `GROUP_RUNNER_TOKEN`，将同一个值写入 Worker 的运行时 Secret 与 GitHub Actions Secret。可从根目录 `.env` 通过 `bash scripts/ops.sh secrets --only GROUP_RUNNER_TOKEN` 同步。现有部署若覆盖了 `SITE_NAME` 或 `MAIL_FROM_NAME`，需要将 Worker 和 Actions 对应值改为 `MeoNotifier`。通知组邮件使用 Worker 的 Resend 配置。部署 Worker 后，在 `/admin/groups` 向已注册邮箱授予创建权限，通过 `/groups` 创建、试抓和订阅通知组。
+生成独立的随机 `GROUP_RUNNER_TOKEN`，将同一个值写入站点 Worker 的运行时 Secret 和调度 Worker 的 `RUNNER_ENV`。要保留 GitHub 手动运行，可从根目录 `.env` 通过 `bash scripts/ops.sh secrets --only GROUP_RUNNER_TOKEN` 同步站点 Worker 和 GitHub。通知组邮件使用站点 Worker 的 Resend 配置。部署站点 Worker 后，在 `/admin/groups` 向已注册邮箱授予创建权限，通过 `/groups` 创建、试抓和订阅通知组。
 
-`notify.yml` 在正常运行时检查通知组。要提前处理试抓和审核复检，可手动运行工作流的 `normal` 模式。首次抓取仅建立基线。公开组须完成所有来源的复检并由管理员审核。启用 AI 配置可生成逐网址提示词、筛选变更并为公开组提出 Skill 候选版本。未配置 AI 时，试抓使用通用提示词，检测到正文变更即通知。为了保留已部署资源的标识，Worker 和原仓库名称仍用于运维配置。
+网站组每 15 分钟调度一轮。首次抓取仅建立基线。公开组须完成所有来源的复检并由管理员审核。启用 AI 配置可生成逐网址提示词、筛选变更并为公开组提出 Skill 候选版本。未配置 AI 时，试抓使用通用提示词，检测到正文变更即通知。
 
 ### 4. 推送与验证
 
@@ -361,7 +363,7 @@ git add . && git commit -m "init: 研电赛通知订阅器"
 git push origin main
 ```
 
-推送后 Workers Builds 自动部署；到 Actions 手动 **Run workflow**（mode `normal`）验证发信。
+推送后，已连接仓库的 Workers Builds 会部署站点。要迁移定时任务，按 [定时任务部署指南](docs/Cloudflare定时任务部署指南.md) 配置和启用调度 Worker，然后在 Cloudflare 的 Past Events 和网站组设置页确认运行结果。
 首次运行建立去重基线并推送最近 8 条通知；之后每天 10:00 / 20:00 自动检查，无新公告时直接结束。
 
 <p align="right">(<a href="#readme-top">返回顶部</a>)</p>
@@ -370,8 +372,8 @@ git push origin main
 
 ## 配置说明
 
-`.env` 是**唯一事实源**，优先级为：进程环境变量（CI / Cloudflare 注入）> `.env` > 内置默认值。
-`.env` 与 `cloudflare/.dev.vars` 均被忽略；`skills/yds/config.yaml` 描述业务规则（数据源、白名单、去重、主题前缀）。
+Python 优先读取进程环境变量，其次读取本地 `.env`，最后使用内置默认值。生产任务从 GitHub Actions Secrets 或调度 Worker 的 `RUNNER_ENV` 注入环境变量。
+Git 会忽略 `.env`、`.env.cron` 和 `cloudflare/.dev.vars`。`skills/yds/config.yaml` 描述来源、去重和主题等业务规则。
 
 | 派生项 | 规则 |
 |---|---|
@@ -409,7 +411,7 @@ python -m backend --skill yds --check
 | `baseline_size` | `8` | 首次运行建立基线时推送的条数 |
 | `contest_status.check_days` | `14` | AI 复核赛事状态的间隔 |
 | `contest_status.ended_scan_days` | `14` | 已结束赛事的扫描间隔 |
-| `digest_hour` | `8` | 日报 / 周报发送时刻（CI 已设 `TZ=Asia/Shanghai`），窗口 8 小时 |
+| `digest_hour` | `10` | 北京时间 10:00 开始发送日报 / 周报，窗口 8 小时 |
 | `full_check_limit` | `30` | 每日详情抽检条数，用于发现正文 / 附件修订 |
 | `notices_limit` | `200` | 归档条数上限 |
 | `schedule.refresh_days` / `horizons` | `7` / `[30, 7, 3, 1]` | 赛程表刷新间隔与提醒提前天数 |
@@ -437,7 +439,7 @@ sources:
 
 ### AI 分析
 
-AI 只在 GitHub Actions 的 Python 端运行，Worker 不调用模型。默认走 DeepSeek 的 OpenAI 兼容接口，
+Python 抓取任务默认走 DeepSeek 的 OpenAI 兼容接口，
 `AI_ENABLED=false` 或 `AI_API_KEY` 留空时退回关键词分类与正则日期抽取，不影响发信。
 
 | 配置 | 默认值 |
@@ -453,20 +455,20 @@ AI 只在 GitHub Actions 的 Python 端运行，Worker 不调用模型。默认�
 
 ### 状态后端
 
-Python 状态默认存放在 **Cloudflare R2**，通过 REST API 读写；未配置账户级 Token 时回退到本地 JSON + git 回写。
-对象布局为 `state/<文件名>.json.gz`，一个状态一个对象：
+Cloudflare 容器执行研电赛任务时需要已初始化的 **Cloudflare R2** 状态。GitHub 工作流和本地运行支持 R2，也支持使用本地 JSON。GitHub 工作流可将本地 JSON 回写仓库。
+对象布局为 `state/<文件名>.json.gz`，一个状态一个对象。
 
 | 变量 | 说明 |
 |---|---|
-| `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` | 账户级 API Token，权限 `Workers R2 Storage Read/Write`（与部署共用同一个） |
-| `R2_BUCKET` / `R2_PREFIX` | 桶名（为空即不启用）/ 前缀，默认 `state` |
-| `STATE_BACKEND` | `auto`（默认）/ `local`（强制本地文件 + git 回写） |
+| `CLOUDFLARE_ACCOUNT_ID` / `CLOUDFLARE_API_TOKEN` | 账号 ID 及具备 R2 状态桶读写权限的账号令牌 |
+| `R2_BUCKET` / `R2_PREFIX` | 状态桶名与前缀，默认前缀为 `state` |
+| `STATE_BACKEND` | `auto`（凭据齐全时用 R2）、`r2`（部署容器时填写）、`local`（本地 JSON） |
 
 上传前用远端 ETag 做一次条件读取，被别的运行改过时报冲突并保留对方版本；
-REST API 没有原子 `If-Match`，并发窗口由 Actions 的 `concurrency` 与本地运行锁收敛。
+Cloudflare 调度由 Durable Object 避免重复触发和重叠运行。GitHub Actions 通过 `concurrency` 避免同一工作流并发。跨平台手动运行前请先暂停当前自动调度。
 内容未变的文件不产生写操作。
 R2 读不到（网络 / 权限 / 桶名错）或状态对象全丢时直接中止，避免用陈旧基线重复发信。
-写回失败会落 `data/.state-push-failed`，由 CI 的「保存状态」步骤把任务标红。
+写回失败会落 `data/.state-push-failed`，对应的容器任务或 GitHub 工作流会报错。
 日常通过 `bash scripts/ops.sh r2 <子命令>` 查看、比对与维护远端对象。
 
 ### 抓取标识与 robots 策略
@@ -483,16 +485,17 @@ R2 读不到（网络 / 权限 / 桶名错）或状态对象全丢时直接中�
 - 模板清单：`skills/catalog.json`。新增网站通知 Skill 时增加 `kind: "template"` 的条目，填写唯一 `id`、名称、版本、描述、监控提示词及网址数组；共用监控和摘要默认值来自 `skills/web-monitor/defaults.json`。添加同一模板多次会创建独立网站组。
 - 设置框架：`cloudflare/src/ui/workspace.ts` 和 `cloudflare/src/ui/skill-settings.ts`；网站组设置和权限统一走现有 `/groups` 接口。老网站组无需迁移，频率默认即时。
 - 交互：桌面使用侧栏与分区设置，手机使用同一组导航链接和单列布局。修改后明确保存，保存后返回原设置位置；离开页面或提交另一处表单前提醒未保存的修改。研电赛保留批量暂存与自动保存，新增赛事搜索，搜索不会改变已选赛事。
-- 调度：`.github/workflows/groups.yml` 独立于研电赛，每 15 分钟调度一次。新网址和手动重试优先进入下一轮；正常监控每 6 小时检查一次。GitHub 调度可能延迟，页面显示后台是否连接及每个网址的最近结果、失败原因和样本。
+- 调度器每 15 分钟触发网站组任务。新网址和手动重试优先进入下一轮，正常监控每 6 小时检查一次。页面显示后台连接情况和各网址最近的检查结果、失败原因与样本。
 - 凭据：优先使用两端同值的 `GROUP_RUNNER_TOKEN`，留空时复用 `SUBSCRIBE_API_TOKEN`。两者都缺失时任务明确失败。不要仅在一端设置专用凭据。
 - 通知：组主可选择即时、日报或周报，并修改摘要规则。日报在北京时间 10:00 后、周报在周一 10:00 后的任务中发送；暂停会清除待发通知。首次采集只建立基线，不发送历史内容。
 
-上线需要部署 Worker，并把独立工作流合入默认分支后启用 GitHub Actions。无需新增数据库迁移。可手动运行「通知 Skill 网站组监控」验证连接；配置了凭据但任务尚未运行时，页面会显示等待首次连接，不把配置存在视为采集成功。
+新部署按 [定时任务部署指南](docs/Cloudflare定时任务部署指南.md) 操作。启用后可添加一个公开网址试抓，观察网站组的最近检查时间和状态。
 
 ### 目录结构
 
 ```
 yds-notifier/
+├── scheduler/                   # Cloudflare Cron Worker、Python 容器镜像与入口
 ├── backend/                     # Python 定时任务与命令入口
 │   ├── yds/                     # 研电赛编排、来源、赛程、分析、摘要和归档同步
 │   ├── groups/                  # 自定义网址探测、变更分析和 Skill 评估
@@ -511,7 +514,7 @@ yds-notifier/
 ├── scripts/                     # 运维入口、密钥同步和 R2 工具
 ├── docs/                        # 部署、订阅、发信和设计说明
 ├── data/                        # 研电赛去重、摘要、分析与赛程状态
-└── .github/workflows/            # Python 调度与 Worker 持续集成
+└── .github/workflows/            # GitHub 调度、手动任务和 Worker 持续集成
 ```
 
 <p align="right">(<a href="#readme-top">返回顶部</a>)</p>
@@ -624,7 +627,7 @@ Disallow: /
 
 **3. 抓取范围、频率与克制措施**
 
-- 频率：GitHub Actions 每天运行两轮（北京时间 10:00 / 20:00）；上午轮扫描常规栏目与进行中的赛事专区，晚上轮只扫更新活跃的栏目（年度通知、大赛文件、学会公告留到次日上午），AI 判定为已结束的赛事每 14 天扫一次；仅当出现新条目时才请求对应详情页；
+- 频率为每天北京时间 10:00 和 20:00 各一轮。上午轮扫描常规栏目与进行中的赛事专区，晚上轮只扫更新活跃的栏目。AI 判定已结束的赛事每 14 天扫一次，只有出现新条目才请求对应详情页。
 - 并发：同一主机最多 2 个在途请求，失败按 1.5 倍退避重试，遇 429 / 5xx 退让；
 - 范围：只读取公开页面中的标题、发布时间、摘要文字与附件下载地址，不触碰登录态、后台接口、表单提交与任何访问控制；
 - 标识：请求头使用如实的 `yds-notifier/1.0 (+仓库地址)`，不伪装成浏览器，便于站方识别与联系；

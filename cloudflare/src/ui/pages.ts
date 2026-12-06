@@ -118,7 +118,7 @@ export function dashboardPage(user: User, calendarUrl = "", wechat?: WechatServi
   return page({
     title: "研电赛通知设置",
     heading: "研电赛通知设置",
-    workspace: { active: "settings", email: user.email },
+    workspace: { active: "settings", email: user.email, settings: true },
     body: `${skillSettingsHeader("研电赛", "官方赛事通知、赛程与个人日历，按你的角色和关注范围推送。", "内置 Skill", "yds")}
       <p class="sub">修改后点击“保存并生效”，也会在 5 分钟后自动保存。</p>
 

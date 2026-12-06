@@ -18,6 +18,7 @@ import re
 import sys
 import tempfile
 import time
+import tomllib
 from datetime import date, timedelta
 from pathlib import Path
 from unittest.mock import patch
@@ -535,11 +536,20 @@ def main() -> int:
     check("赛事专区两轮都扫", str(zones_src.get("runs", "twice")) == "twice")
     check("所有源只取 1–2 页", all(int(s.get("max_pages", 1)) <= 2 for s in src_cfg),
           str([s.get("max_pages") for s in src_cfg]))
-    wf = yaml.safe_load(
-        (Path(__file__).resolve().parent.parent / ".github/workflows/notify.yml").read_text(encoding="utf-8")
-    )
-    cron = wf[True]["schedule"][0]["cron"]
-    check("定时任务每天两轮", cron == "0 2,12 * * *", cron)
+    root = Path(__file__).resolve().parent.parent
+    with (root / "scheduler/wrangler.toml").open("rb") as config:
+        crons = tomllib.load(config)["triggers"]["crons"]
+    cron = "0 2,12 * * *"
+    check("Cloudflare 保留研电赛和网站组的调度时刻", sorted(crons) == sorted([cron, "7,22,37,52 * * * *"]))
+    for workflow, job, schedule in (
+        ("notify.yml", "notify", cron), ("groups.yml", "monitor", "7,22,37,52 * * * *"),
+    ):
+        definition = yaml.safe_load((root / ".github/workflows" / workflow).read_text(encoding="utf-8"))
+        triggers = definition[True]
+        check(f"{workflow} 保留原时刻和手动入口",
+              triggers.get("schedule") == [{"cron": schedule}] and "workflow_dispatch" in triggers)
+        check(f"{workflow} 切换后跳过 GitHub 定时执行",
+              definition["jobs"][job]["if"] == "github.event_name != 'schedule' || vars.NOTIFIER_SCHEDULER != 'cloudflare'")
     first_utc = int(cron.split()[1].split(",")[0])
     check("首轮 UTC 时刻换算后等于 digest_hour",
           (first_utc + 8) % 24 == cfg_yaml["digest_hour"],

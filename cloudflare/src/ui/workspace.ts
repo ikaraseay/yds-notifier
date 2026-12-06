@@ -1,7 +1,7 @@
 import { esc } from "../platform/security";
 
 export type WorkspaceSection = "overview" | "groups" | "subscribed" | "directory" | "settings";
-export interface Workspace { active: WorkspaceSection; email: string }
+export interface Workspace { active: WorkspaceSection; email: string; settings?: boolean }
 
 export function workspaceShell(workspace: Workspace, heading: string, body: string): string {
   const links: [WorkspaceSection, string, string][] = [
@@ -14,7 +14,7 @@ export function workspaceShell(workspace: Workspace, heading: string, body: stri
       <a class="workspace-brand" href="/skills"><span class="brand-symbol" aria-hidden="true">M</span><span>MeoNotifier<small>通知工作台</small></span></a>
       <nav aria-label="主要导航">${links.map(([key, href, label]) => `<a href="${esc(href)}"${workspace.active === key ? ' aria-current="page"' : ""}>${esc(label)}</a>`).join("")}</nav>
       <div class="sidebar-help"><a href="/archive">查看通知归档</a><p>汇总你关心的网站更新，按设定的频率送到邮箱。</p></div>
-    </aside><div class="workspace-main"><header class="workspace-topbar"><span>通知中心</span><div class="account-actions"><span class="account-email">${esc(workspace.email)}</span><button type="button" class="logout-button" id="workspace-logout">退出登录</button></div></header><p id="workspace-message" class="workspace-message" role="status"></p>
+    </aside><div class="workspace-main${workspace.settings ? " settings-workspace" : ""}"><header class="workspace-topbar"><span>通知中心</span><div class="account-actions"><span class="account-email">${esc(workspace.email)}</span><button type="button" class="logout-button" id="workspace-logout">退出登录</button></div></header><p id="workspace-message" class="workspace-message" role="status"></p>
       <main id="workspace-content" tabindex="-1"><h1>${heading}</h1>${body}</main>
     </div></div><dialog id="discard-dialog" aria-labelledby="discard-title" aria-describedby="discard-description"><h2 id="discard-title">有未保存的修改</h2><p id="discard-description">继续操作会丢失其他位置尚未保存的修改。</p><form method="dialog"><button type="submit" value="cancel" autofocus>继续编辑</button><button type="submit" value="discard" class="button-danger">放弃修改并继续</button></form></dialog>`;
 }

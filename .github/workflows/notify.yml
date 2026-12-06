@@ -1,10 +1,6 @@
 name: MeoNotifier 通知推送
 
 on:
-  # 每天两轮（UTC 02:00 / 12:00 = 北京时间 10:00 / 20:00）。
-  # 上午那轮扫全部数据源并负责日报 / 周报；晚上那轮只扫更新活跃的源
-  # （年度通知、大赛文件、学会公告等标记 runs: daily 的源留到次日上午）。
-  # GitHub 对 schedule 有延迟，dispatch 给摘要窗口留了 8 小时余量。
   schedule:
     - cron: "0 2,12 * * *"
   workflow_dispatch:
@@ -28,6 +24,7 @@ concurrency:
 
 jobs:
   notify:
+    if: github.event_name != 'schedule' || vars.NOTIFIER_SCHEDULER != 'cloudflare'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -18,7 +18,7 @@ const FEEDBACK: Record<string, string> = {
   preferences: "个人接收范围已保存。",
   taxonomy: "人员和通知类型已保存。",
   create: "通知组已创建。添加网址后，后台会自动试抓。",
-  probe: "试抓已排队。请稍后刷新查看结果；调度每 15 分钟运行，可能有延迟。",
+  probe: "试抓已排队。后台每 15 分钟启动一轮，请在下一轮后刷新查看结果。",
   settings: "通知设置已保存。",
   add: "网址已保存。待检查的网址会在下一轮试抓。",
   rename: "组名已保存。",
@@ -135,7 +135,7 @@ export function groupsPage(email: string, groups: GroupRow[], subscriptions: Map
   const requested = url.searchParams.get("view") as GroupView;
   const view = GROUP_VIEWS.includes(requested) ? requested : own.length || canCreate ? "mine" : "directory";
   const selectedId = url.searchParams.get("id");
-  const selected = own.find(row => row.id === selectedId);
+  const selected = view === "mine" ? own.find(row => row.id === selectedId) : undefined;
   const done = url.searchParams.get("done") || "";
   const feedback = !runnerReady && done === "create" ? "通知组已创建。"
     : !runnerReady && done === "add" ? "网址已保存，将在试抓服务恢复后检查。"
@@ -143,7 +143,7 @@ export function groupsPage(email: string, groups: GroupRow[], subscriptions: Map
   const counts = { mine: own.length, subscribed: subscribed.length, directory: published.length + 1 };
   const navigation = tabs(GROUP_VIEWS.map(key => ({ href: viewUrl(key), text: `${LABELS[key]} ${counts[key]}`, active: key === view })), "通知组");
   let content: string;
-  if (view === "mine" && selected) {
+  if (selected) {
     content = `${editGroup(email, selected, runnerReady, runnerLastSeen)}`;
   } else if (view === "mine") {
     content = `<div class="work-heading"><h2>我的通知组</h2></div>
@@ -177,7 +177,7 @@ export function groupsPage(email: string, groups: GroupRow[], subscriptions: Map
   return page({
     title: selected ? `${parseConfig(selected.draft).name} · 通知设置` : "通知组 · MeoNotifier",
     heading: selected ? parseConfig(selected.draft).name : LABELS[view],
-    workspace: { active: view === "mine" ? "groups" : view, email },
+    workspace: { active: view === "mine" ? "groups" : view, email, settings: Boolean(selected) },
     body: `<div class="work-area">${selected ? "" : navigation}${feedback ? `<p class="admin-feedback" role="status">${esc(feedback)}</p>` : ""}${content}</div>`,
   });
 }
