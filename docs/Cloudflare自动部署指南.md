@@ -124,7 +124,7 @@ bash scripts/ops.sh admin-secrets
 | 名称 | 示例 | 必填 | 说明 |
 |---|---|---|---|
 | `CUSTOM_DOMAIN` | `notice.example.com` | 否 | 自定义域名，纯 hostname。填了即自动作为对外地址 |
-| `WORKERS_DEV_URL` | `https://yds-unsubscribe.xxx.workers.dev` | 否（无自定义域时必填） | 兜底地址 + CSRF 白名单 |
+| `WORKERS_DEV_URL` | `https://meonotifier-site.xxx.workers.dev` | 否（无自定义域时必填） | 兜底地址 + CSRF 白名单 |
 | `PUBLIC_BASE_URL` | 留空 | 否 | 高级覆盖，一般不用填 |
 | `MAIL_FROM_ADDRESS` | `notice@example.com` | **是** | 纯地址，属于 Resend 已验证域名；**与 `CUSTOM_DOMAIN` 无关**，站点用子域、发件用根域是允许的 |
 | `MAIL_TO` | `you@qq.com` | **是** | 站长邮箱 |
@@ -226,7 +226,7 @@ Worker 会按 Svix 规范验签（时间戳 ±5 分钟防重放），验证通�
 
 ```bash
 curl https://notice.example.com/health                       # → ok
-curl https://yds-unsubscribe.xxx.workers.dev/health          # → ok（workers_dev = true）
+curl https://meonotifier-site.xxx.workers.dev/health          # → ok（workers_dev = true）
 curl -H "Authorization: Bearer <SUBSCRIBE_API_TOKEN>" \
      https://notice.example.com/api/list                    # → {"ok":true,...}
 ```

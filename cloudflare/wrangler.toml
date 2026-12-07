@@ -1,4 +1,4 @@
-name = "yds-unsubscribe"
+name = "meonotifier-site"
 main = "dist/index.js"
 compatibility_date = "2024-11-01"
 

@@ -1,6 +1,6 @@
 # 部署 Cloudflare 定时任务
 
-订阅站点 `yds-unsubscribe` 和调度 Worker `meonotifier-scheduler` 分开部署。调度 Worker 本身不跑抓取，只负责「到点叫醒 GitHub Actions」：Cloudflare Cron Triggers 触发后调用 GitHub 的 `workflow_dispatch` 接口，实际抓取与发信仍在 GitHub Actions 中完成。
+订阅站点 `meonotifier-site` 和调度 Worker `meonotifier-scheduler` 分开部署。调度 Worker 本身不跑抓取，只负责「到点叫醒 GitHub Actions」：Cloudflare Cron Triggers 触发后调用 GitHub 的 `workflow_dispatch` 接口，实际抓取与发信仍在 GitHub Actions 中完成。
 
 这样做的原因：GitHub Actions 自带的 `schedule:` 触发会排队，实测延迟 5～30 分钟，研电赛通知对时效敏感；改由 Cloudflare 计时后，实测派发后十几秒就开始执行。整套方案在 Workers **免费版**即可运行，不需要 Containers，也不需要 Workers Paid。
 
