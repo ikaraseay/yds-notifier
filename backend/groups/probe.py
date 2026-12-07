@@ -19,6 +19,10 @@ from ..crawl.robots import parse
 
 ROBOTS_AGENT = "MeoNotifier"
 MAX_BYTES = 1024 * 1024
+HOST_DELAY = 6.0
+RETRY_STATUSES = frozenset({404, 408, 425, 429, 500, 502, 503, 504})
+RETRY_WAITS = (15.0, 30.0)
+RETRY_BUDGET = 90.0
 KEY_NAMES = re.compile(r"token|key|secret|pass|auth|signature|session", re.IGNORECASE)
 LOGIN_PATH = re.compile(r"/(?:authserver|cas/login|sso/login|login|signin|sign-in)(?:[./]|$)", re.IGNORECASE)
 LOGIN_TITLE = re.compile(r"^(?:统一身份认证|登录|登陆|请先登录|sign in|log in|login)\b", re.IGNORECASE)
@@ -62,7 +66,9 @@ def request_page(url: str) -> tuple[int, str, str, bytes]:
         target = quote(parsed.path or "/", safe="/%:@!$&'()*+,;=-._~")
         if parsed.query:
             target += "?" + quote(parsed.query, safe="=%&+/?@:!$'()*;,.-_~")
-        conn.request("GET", target, headers={"User-Agent": DEFAULT_UA, "Accept-Encoding": "identity"})
+        conn.request("GET", target, headers={
+            "User-Agent": DEFAULT_UA, "Accept": "*/*", "Accept-Encoding": "identity",
+        })
         with conn.getresponse() as response:
             location = response.getheader("Location", "")
             content_type = response.getheader("Content-Type", "")
@@ -82,13 +88,38 @@ def request_page(url: str) -> tuple[int, str, str, bytes]:
 
 
 class SiteProbe:
-    def __init__(self):
+    def __init__(self, delay: float = HOST_DELAY, retry_waits: tuple[float, ...] = RETRY_WAITS,
+                 retry_budget: float = RETRY_BUDGET):
         self.rules = {}
         self.documents = OrderedDict()
         self.hints = {}
         self.last_request = {}
+        self.delay = delay
+        self.retry_waits = retry_waits
+        self.retry_budget = retry_budget
 
-    def download(self, url: str, check_rules: bool = True):
+    def _pace(self, host: str) -> None:
+        delay = self.last_request.get(host, 0) + self.delay - time.monotonic()
+        if delay > 0:
+            time.sleep(delay)
+        self.last_request[host] = time.monotonic()
+
+    def _request(self, url: str, host: str, attempts: int) -> tuple[int, str, str, bytes]:
+        status, location, content_type, data = 0, "", "", b""
+        for attempt in range(attempts):
+            self._pace(host)
+            status, location, content_type, data = request_page(url)
+            if status not in RETRY_STATUSES or attempt + 1 >= attempts:
+                break
+            wait = self.retry_waits[min(attempt, len(self.retry_waits) - 1)]
+            if self.retry_budget < wait:
+                break
+            self.retry_budget -= wait
+            time.sleep(wait)
+        return status, location, content_type, data
+
+    def download(self, url: str, check_rules: bool = True, retry: bool = False):
+        attempts = 1 + len(self.retry_waits) if retry else 1
         for _ in range(6):
             target = public_url(url)
             if check_rules:
@@ -112,11 +143,7 @@ class SiteProbe:
                 if not self.rules[origin].allows(quote(path, safe="/%?=&:@!$'()*+,;[]-._~")):
                     raise Blocked("robots.txt 禁止抓取这个地址。")
             host = target.hostname
-            delay = self.last_request.get(host, 0) + 0.5 - time.monotonic()
-            if delay > 0:
-                time.sleep(delay)
-            self.last_request[host] = time.monotonic()
-            status, location, content_type, data = request_page(url)
+            status, location, content_type, data = self._request(url, host, attempts)
             if status not in (301, 302, 303, 307, 308) or not location:
                 return status, content_type, data
             url = urljoin(url, location)
@@ -133,7 +160,7 @@ class SiteProbe:
         return value
 
     def extract(self, url: str, discover: bool = True) -> tuple[str, str]:
-        status, kind, data = self.download(url)
+        status, kind, data = self.download(url, retry=True)
         if status in (401, 403):
             raise Blocked(f"此来源限制公开访问（HTTP {status}），请改用公开公告栏目。")
         if status != 200:

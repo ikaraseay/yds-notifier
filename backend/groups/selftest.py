@@ -9,6 +9,8 @@ from .runner import DEFAULT_MONITOR_PROMPT, build_change, infer_taxonomy, run, s
 
 def main():
     client = SimpleNamespace(cfg=SimpleNamespace(usable=False))
+    probe = lambda **kwargs: SiteProbe(delay=0, retry_waits=(), **kwargs)
+
     with patch("socket.getaddrinfo", return_value=[(2, 1, 6, "", ("127.0.0.1", 80))]), patch("socket.create_connection") as connect:
         try:
             request_page("http://source.test/")
@@ -27,18 +29,38 @@ def main():
         assert ua.startswith("Mozilla/5.0 ") and " Chrome/" in ua and ua.endswith(" Safari/537.36")
 
     with patch("backend.groups.probe.request_page", return_value=(200, "", "text/plain", b"User-agent: *\nDisallow: /news")) as http:
-        sources, changes, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]}, SiteProbe(), client)
+        sources, changes, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]}, probe(), client)
         assert sources[0]["status"] == "blocked" and not changes
         assert [item.args[0] for item in http.call_args_list] == ["https://source.test/robots.txt"]
 
     with patch("backend.groups.probe.request_page", return_value=(200, "", "text/plain", b"User-agent: MeoNotifier\nDisallow: /news")) as http:
-        sources, _, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]}, SiteProbe(), client)
+        sources, _, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]}, probe(), client)
         assert sources[0]["status"] == "blocked" and http.call_count == 1
 
     with patch("backend.groups.probe.request_page", side_effect=[(404, "", "", b""), (302, "/authserver/login", "", b"")]) as http:
-        sources, changes, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]}, SiteProbe(), client)
+        sources, changes, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]}, probe(), client)
         assert sources[0]["status"] == "blocked" and "需要登录" in sources[0]["detail"] and not changes
         assert http.call_count == 2
+
+    with patch("backend.groups.probe.request_page", side_effect=[
+        (200, "", "text/plain", b""),
+        (404, "", "", b""),
+        (200, "", "text/html", "<html><body>公告正文</body></html>".encode()),
+        (404, "", "", b""),
+    ]) as http:
+        sources, _, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]},
+                             SiteProbe(delay=0, retry_waits=(0,)), client)
+        assert sources[0]["status"] == "ready" and http.call_count == 4
+
+    with patch("backend.groups.probe.request_page", side_effect=[
+        (200, "", "text/plain", b""),
+        (404, "", "", b""),
+        (404, "", "", b""),
+        (404, "", "", b""),
+    ]) as http:
+        sources, _, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]},
+                             SiteProbe(delay=0, retry_waits=(5, 5), retry_budget=0), client)
+        assert sources[0]["status"] == "error" and "HTTP 404" in sources[0]["detail"] and http.call_count == 2
 
     def fixture(address):
         if address.endswith("/robots.txt") or address.endswith("/llms.txt"):
@@ -50,13 +72,13 @@ def main():
 
     feed = b"<rss><channel><item><title>First</title></item></channel></rss>"
     with patch("backend.groups.probe.request_page", side_effect=fixture):
-        sources, changes, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]}, SiteProbe(), client)
+        sources, changes, _ = scan({"enabled": True, "sources": [{"url": url, "prompt": ""}]}, probe(), client)
         assert sources[0]["status"] == "ready" and sources[0]["prompt"] == DEFAULT_MONITOR_PROMPT and not changes
         config = {"enabled": True, "sources": sources}
-        _, changes, _ = scan(config, SiteProbe(), client)
+        _, changes, _ = scan(config, probe(), client)
         assert not changes
         feed = b"<rss><channel><item><title>Second</title></item></channel></rss>"
-        _, changes, _ = scan(config, SiteProbe(), client)
+        _, changes, _ = scan(config, probe(), client)
         assert len(changes) == 1 and changes[0]["url"] == url
     old = [{"url": url, "prompt": "奖学金", "sample": "历史公告"}]
     new = [{**old[0], "sample": "奖学金申请延期至 11 月 20 日"}]
