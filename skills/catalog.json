@@ -49,5 +49,29 @@
       "http://jyt.gxzf.gov.cn/zfxxgk/fdzdgknr/tzgg_58179/":"广西教育厅 · 公示公告",
       "http://kjt.gxzf.gov.cn/dtxx_59340/tzgg/":"广西科技厅 · 通知公告"
     }
+  },
+  {
+    "id": "guet-grad",
+    "name": "桂电研究生通知汇总",
+    "taxonomy": {
+      "roles": ["研究生", "研究生新生", "博士生导师", "研究生管理人员"],
+      "types": ["奖助学金", "培养与学位", "招生复试", "科研项目", "竞赛与实践", "其他公告"]
+    },
+    "version": 1,
+    "kind": "template",
+    "description": "面向桂电研究生的通知汇总：奖助学金、培养学位、招生复试、科研项目与竞赛实践。",
+    "monitorPrompt": "只关注与研究生直接相关的通知：奖助学金评定、学位论文与培养环节、招生复试与调剂、科研项目申报、学科竞赛与实践基地。摘要先写清适用人员与关键日期（报名、提交、答辩、截止），再写需要准备的下一步动作。忽略导航、页脚、排版、浏览次数，以及与研究生无关的行政与后勤公告。",
+    "sources": [
+      "https://www.guet.edu.cn/gra/_t14/540/list.htm",
+      "https://www.guet.edu.cn/gra/6069/list.htm",
+      "https://www.guet.edu.cn/gdkyc/626/list.htm",
+      "https://www.guet.edu.cn/nyy/tzgg_6488/list.htm"
+    ],
+    "sourceNames": {
+      "https://www.guet.edu.cn/gra/_t14/540/list.htm":"桂电研究生院 · 通知公告",
+      "https://www.guet.edu.cn/gra/6069/list.htm":"桂电研究生院 · 学位管理",
+      "https://www.guet.edu.cn/gdkyc/626/list.htm":"桂电科研院 · 通知公告",
+      "https://www.guet.edu.cn/nyy/tzgg_6488/list.htm":"桂电南宁研究院 · 通知公告"
+    }
   }
 ]

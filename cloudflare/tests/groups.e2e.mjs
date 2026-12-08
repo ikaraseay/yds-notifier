@@ -221,6 +221,41 @@ assert.match(history,/公告更新/);
 assert.doesNotMatch(history,/教师报名|学生获奖/);
 assert.equal((await call(historyPath)).status, 302);
 assert.ok(mail[0].subject.startsWith("[MeoNotifier]"));
+{
+  const richDay = new Date(Date.now() + 3 * 86400000).toISOString().slice(0, 10);
+  const richDetail = new URL("/notice.htm", scanned[0].url).href;
+  const richChanges = [
+    { url: scanned[0].url, title: "国家奖学金申报启动", summary: "符合条件的硕士生可申报", detailUrl: richDetail,
+      action: "按期提交申请表与成绩单", roles: ["学生"], types: ["报名"], aiUrgency: "critical",
+      aiEvents: [{ date: richDay, kind: "deadline", label: "申报截止" }],
+      attachments: [{ name: "申请表", url: new URL("/apply.pdf", scanned[0].url).href }] },
+    { url: scanned[0].url, title: "国家奖学金申报启动", summary: "符合条件的硕士生可申报", detailUrl: richDetail,
+      roles: ["学生"], types: ["报名"] },
+    { url: scanned[1].url, title: "学位论文答辩安排", summary: "答辩时间与地点有调整", roles: ["学生"],
+      types: ["报名"], changeKind: "changed" },
+    { url: scanned[1].url, title: "教师事务", summary: "与学生无关", roles: ["教师"], types: ["结果"] },
+  ];
+  sqlite.prepare("INSERT INTO group_deliveries(id,group_id,email,subject,body,due,shared) VALUES (?,?,?,?,?,?,1)")
+    .run("digest-rich", stored().id, reader, "[MeoNotifier] 校园公告 · 网站更新", JSON.stringify(richChanges), Date.now());
+  assert.equal((await runner({ action: "deliver" })).status, 200);
+  assert.equal(mail.length, 2);
+  const digest = mail[1];
+  assert.match(digest.subject, /^\[MeoNotifier\] 校园公告 · 本期 2 条 · \d+月\d+日$/);
+  assert.match(digest.html, /非官方通知汇总/);
+  assert.match(digest.html, /本期概览/);
+  assert.match(digest.html, /监控来源/);
+  assert.match(digest.html, /近期截止[\s\S]*申报截止[\s\S]*3 天后/);
+  assert.match(digest.html, /适用人员[\s\S]*学生/);
+  assert.match(digest.html, /通知类型[\s\S]*报名/);
+  assert.match(digest.html, /notice\.htm[^>]*>国家奖学金申报启动/);
+  assert.match(digest.html, /apply\.pdf[^>]*>申请表/);
+  assert.match(digest.html, /按期提交申请表与成绩单/);
+  assert.match(digest.html, /管理订阅与筛选/);
+  assert.doesNotMatch(digest.html, /教师事务/);
+  assert.equal((digest.html.match(/国家奖学金申报启动/g) || []).length, 2, "重复内容应合并为一条");
+  assert.equal((digest.text.match(/^\[\d\] /gm) || []).length, 2);
+  assert.match(digest.text, /管理订阅 /);
+}
 assert.equal((await ownerAction("apply-skill")).status, 303);
 assert.equal(JSON.parse(stored().skill).version, 2);
 assert.equal((await ownerAction("rollback-skill")).status, 303);
@@ -253,13 +288,13 @@ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM group_deliveries WHERE em
 assert.equal((await group(reader, { action: "subscribe", id: stored().id })).status, 303);
 assert.equal((await save({ publicChanges: changes })).status, 200);
 assert.equal((await runner({ action: "deliver" })).status, 200);
-assert.equal(mail.length, 1);
+assert.equal(mail.length, 2);
 assert.equal((await ownerAction("withdraw")).status, 303);
 const withdrawnHistory = await call(historyPath, { actor: reader });
 assert.equal(withdrawnHistory.status, 404);
 assert.doesNotMatch(await withdrawnHistory.text(), /校园公告|公告更新/);
 assert.equal((await runner({ action: "deliver" })).status, 200);
-assert.equal(mail.length, 1);
+assert.equal(mail.length, 2);
 assert.ok(!(await (await group(reader)).text()).includes(owner));
 assert.equal((await manage({ action: "revoke", email: owner, confirm: "yes" })).status, 303);
 assert.equal((await group(owner, { action: "create", name: "其他通知" })).status, 403);
@@ -292,6 +327,7 @@ assert.equal(sqlite.prepare("SELECT count(*) AS n FROM group_deliveries WHERE em
 assert.equal((await call("/skills")).status, 302);
 const skills = await (await call("/skills", { actor: owner })).text();
 assert.match(skills, /科研通知/);
+assert.match(skills, /桂电研究生通知汇总/);
 assert.match(skills, /新版校园公告/);
 assert.match(skills, /href="\/skills\/yds"/);
 assert.equal((await group(owner, { action: "create", template: "research", name: "科研通知" })).status, 403);

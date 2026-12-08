@@ -1,15 +1,17 @@
 import { getSub, getUser, isConfirmed, isSuppressed, sha256 } from "../accounts/auth";
+import { buildGroupDigest } from "../mail/digest";
 import { sendMail } from "../mail/sender";
 import { normalizeEvents } from "../notices/handler";
 import { URGENCIES } from "../notices/types";
 import { getConfig, groupRunnerToken, requireBaseUrl, type Env } from "../platform/env";
 import { jsonResp } from "../platform/http";
-import { esc, safeEqual } from "../platform/security";
+import { safeEqual } from "../platform/security";
 import { inputUrl } from "./handler";
 import { loadGroup, parseConfig } from "./repository";
 import type { Change, GroupConfig, Skill } from "./types";
 import type { Preference } from "./types";
 import { allNotices, labelsIn, matches, matchSql, mergeInferredTaxonomy, taxonomyPending } from "../skills/classification";
+import { monitorSources } from "../skills/catalog";
 
 const HOUR = 3600000;
 const MAX_GROUPS_PER_RUN = 10;
@@ -216,21 +218,22 @@ async function deliverGroups(db: D1Database, env: Env, now: number): Promise<Res
       await db.prepare("DELETE FROM group_deliveries WHERE id=?").bind(delivery.id).run();
       continue;
     }
-    const allowed = new Set(parseConfig(active).sources.filter(source => source.status === "ready").map(source => source.url));
+    const config = parseConfig(active);
+    const allowed = new Set(config.sources.filter(source => source.status === "ready").map(source => source.url));
     const preference = JSON.parse(subscribed) as Preference;
-    const content = [...new Set((JSON.parse(delivery.body) as (Change | Change[])[]).flat()
-      .filter(change => allowed.has(change.url) && matches(change, preference)).map(change => [
-        change.title, change.summary, change.action, change.aiEvents?.map(event => `${event.label || "日程"}：${event.date}`).join(" · "),
-        [...(change.roles || []), ...(change.types || [])].join(" · "), change.detailUrl || change.url,
-      ].filter(Boolean).join("\n")))].join("\n\n");
-    if (!content) {
+    const changes = (JSON.parse(delivery.body) as (Change | Change[])[]).flat()
+      .filter(change => allowed.has(change.url) && matches(change, preference));
+    if (!changes.length) {
       await db.prepare("DELETE FROM group_deliveries WHERE id=?").bind(delivery.id).run();
       continue;
     }
-    const body = content.slice(0, 12000) + "\n\n管理订阅 " + dashboard;
-    const outcome = await sendMail(env, delivery.email, delivery.subject,
-      `<p>${esc(content.slice(0, 12000)).replace(/\n/g, "<br>")}</p><p><a href="${esc(dashboard)}">管理订阅</a></p>`,
-      body, {}, await sha256(delivery.id));
+    const digest = buildGroupDigest({
+      groupName: config.name, changes, dashboardUrl: dashboard, frequency: delivery.shared ? undefined : config.frequency,
+      sourceNames: Object.fromEntries(monitorSources(config).map(source => [source.url, source.name])),
+      typeOrder: config.taxonomy?.types || [],
+    });
+    const outcome = await sendMail(env, delivery.email, digest.subject, digest.html, digest.text, {},
+      await sha256(delivery.id));
     if (outcome.ok) {
       await db.prepare("UPDATE group_deliveries SET sent=? WHERE id=?").bind(now, delivery.id).run();
       sent++;
