@@ -211,8 +211,9 @@ async function deliverGroups(db: D1Database, env: Env, now: number): Promise<Res
     if (!claim.meta.changes) continue;
     const row = await loadGroup(db, delivery.group_id);
     const active = delivery.shared ? row?.published : row?.draft;
-    const subscribed = delivery.shared ? await db.prepare("SELECT preference FROM group_subscriptions WHERE group_id=? AND email=?")
-      .bind(delivery.group_id, delivery.email).first<string>("preference") : row?.owner_preference || JSON.stringify(allNotices);
+    const subscription = delivery.shared ? await db.prepare("SELECT preference,frequency FROM group_subscriptions WHERE group_id=? AND email=?")
+      .bind(delivery.group_id, delivery.email).first<{ preference: string; frequency: string }>() : null;
+    const subscribed = delivery.shared ? subscription?.preference : row?.owner_preference || JSON.stringify(allNotices);
     if (!active || !row || !await getUser(env.SUBS, row.owner) || !subscribed || !parseConfig(active).enabled || !await getUser(env.SUBS, delivery.email) ||
         !isConfirmed(await getSub(env.SUBS, delivery.email)) || await isSuppressed(env.SUBS, delivery.email)) {
       await db.prepare("DELETE FROM group_deliveries WHERE id=?").bind(delivery.id).run();
@@ -228,7 +229,8 @@ async function deliverGroups(db: D1Database, env: Env, now: number): Promise<Res
       continue;
     }
     const digest = buildGroupDigest({
-      groupName: config.name, changes, dashboardUrl: dashboard, frequency: delivery.shared ? undefined : config.frequency,
+      groupName: config.name, changes, dashboardUrl: dashboard,
+      frequency: delivery.shared ? subscription?.frequency : config.frequency,
       sourceNames: Object.fromEntries(monitorSources(config).map(source => [source.url, source.name])),
       typeOrder: config.taxonomy?.types || [],
     });
